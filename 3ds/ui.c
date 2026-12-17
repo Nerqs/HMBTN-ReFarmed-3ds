@@ -1622,7 +1622,7 @@ static void page_question(const Patch *p) {
 static void title_bar(void) {
     draw_window(0, Y_TABS, 320, H_TABS);
     const char *t = page == SETTINGS ? "Toque na engrenagem para voltar" : note[0] ? note : say_start ? "Aperte START para começar" : "";
-    art_text(X_GEAR / 2, Y_TABS + 11, 1, CENTER, page == SETTINGS ? SOFT : INK, X_GEAR - 12, t);
+    art_text(160, Y_TABS + 11, 1, CENTER, page == SETTINGS ? SOFT : INK, 2 * (X_GEAR - 160) - 8, t);      /* the middle of the whole bar, clear of the gear */
     gear_button(true);
 }
 static void page_title(void) {
