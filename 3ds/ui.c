@@ -108,9 +108,17 @@ static struct { const char *name; Patch *p; int n, scroll; } groups[3] = {
 enum { BAG, MAP, ANIMALS, CROPS, PEOPLE, FARM, SETTINGS, PAGES };
 enum { H_HEAD = 28, H_TABS = 34, Y_TABS = 240 - H_TABS, W_TAB = 47, X_GEAR = 6 * W_TAB, H_PAGE = Y_TABS - H_HEAD };
 static int page = BAG, group;
-static struct { int n, row, top, h, scroll, sel; } lists[PAGES];   /* the pages with rows: set where they are drawn */
+static struct { int n, row, top, h, scroll, sel; } lists[PAGES + 1];   /* the pages with rows: set where they are drawn */
 static struct { int kind, row, col; } bag_sel = { TOOL, 0, 2 };   /* columns 0 and 1: the hands, 2-5: the rucksack */
 static int place_sel = -1;
+#define LIKES PAGES                     /* the list of one person's tastes: in the people's page */
+static volatile int person = -1;        /* the one whose window is open there */
+#define GRID 7                          /* its things: so many a row, */
+#define X_GRID 68
+#define HIDDEN 0xFFFF                   /* ... 0 none, this a "?" */
+static u16 grid[80][GRID];
+static volatile int liked_sel;          /* the one whose name is shown */
+static int list_now(void) { return page == PEOPLE && person >= 0 ? LIKES : page; }
 static int second, second_stored;       /* the tool of the X button: it stays in the rucksack until it is used */
 static bool for_x;                      /* the next tool touched is for X */
 static Thing shown_thing;               /* the last one touched or picked up: the text under the rucksack is about it */
@@ -258,6 +266,7 @@ static void look_for_demo(void) {
     if (title || diary) { now.in_game = 0; d = false; }
     else if (farm_frame + 10 >= clock_now) d = (MEM_R32(0x80070C88) & 1) != 0;
     if (d) now.in_game = 0;
+    tastes_frame(clock_now, title, !d && now.in_game && now.in_game + 4 >= clock_now);
     bool s = !diary && title_frame + 30 >= clock_now;
     if (say_start != s) { say_start = s; changed++; }
     if (demo != d) { demo = d; LOGI("demo %d", d); changed++; }
@@ -368,6 +377,12 @@ static const struct { u8 id; const char *name; u16 face; } people[] = {
     { 34, "Stu", 200 }, { 35, "Won", 247 },
 };
 
+/* the Harvest Sprites, in the order of their records, and their portraits */
+static const struct { const char *name; u16 face; } elves[7] = {
+    { "Chef", 164 }, { "Nappy", 237 }, { "Timid", 242 }, { "Hoggy", 222 }, { "Staid", 217 }, { "Bold", 227 }, { "Aqua", 232 } };
+#define ELF(i) (0x8007A638u + (u32)(i) * 0xF8)
+#define BORN (COUNT(people) + COUNT(elves))
+
 /* the map's 15 points, from the game's tables (80128424: areas to points, 801284AC: where they are) */
 enum { PLACES = 15, AWAY = -1, ROAD = -2 };
 static const struct { s16 x, y; const char *name; } places[PLACES] = {
@@ -414,7 +429,8 @@ static void all_off(void) {
     say("Todos os patches foram desligados");
 }
 
-static void open_page(int p) { page = p; for_x = false; shown_thing.id = 0; place_sel = -1; changed++; }
+static void open_page(int p) { page = p; for_x = false; shown_thing.id = 0; place_sel = person = -1; changed++; }
+static void open_person(int i) { person = i < 0 ? -1 : i % BORN; liked_sel = 0; lists[LIKES].scroll = 0; changed++; }
 static void resume(void);
 static void pause_game(int at);
 static void open_notebook(void);
@@ -430,6 +446,8 @@ static void open_notebook(void);
 #define ITEM_X 32
 #define Y_TEXT PANE_Y(2)
 #define Y_SETS (H_HEAD + 24)            /* the settings' own tabs */
+#define Y_LIKES (H_HEAD + 50)           /* a person's window: the list, the way back */
+#define X_BACK 246
 #define Y_BOOK 166                      /* the farm page's button */
 
 static void scroll_to(int p, int s) {
@@ -457,6 +475,18 @@ static void tap(int x, int y) {                     /* let go without having dra
         return;
     }
     if (page == MAP) { int p = place_near(x, y); place_sel = p == place_sel ? -1 : p; changed++; }
+    else if (page == PEOPLE && person >= 0) {
+        if (in(x, y, X_BACK - 12, H_HEAD, 320, 30)) open_person(-1);
+        else if (lists[LIKES].row && in(x, y, X_GRID, lists[LIKES].top, GRID * 34, lists[LIKES].h)) {
+            int j = (y - lists[LIKES].top + lists[LIKES].scroll) / lists[LIKES].row, id = j < lists[LIKES].n && j < COUNT(grid) ? grid[j][(x - X_GRID) / 34] : 0;
+            liked_sel = id == HIDDEN ? 0 : id;
+            changed++;
+        }
+    }
+    else if (page == PEOPLE && lists[PEOPLE].row && in(x, y, 4, lists[PEOPLE].top, 304, lists[PEOPLE].h)) {
+        int i = (y - lists[PEOPLE].top + lists[PEOPLE].scroll) / lists[PEOPLE].row;
+        if (i < BORN) { lists[PEOPLE].sel = i; open_person(i); }
+    }
     else if (page == FARM && in(x, y, 10, Y_BOOK, 300, 34)) open_notebook();
     else if (page == SETTINGS && y < Y_SETS) set_group(x / 80);
     else if (page == SETTINGS && group == 3) { if (in(x, y, 8, 166, 304, 36)) all_off(); }
@@ -466,11 +496,12 @@ static void tap(int x, int y) {                     /* let go without having dra
 static void touch(bool held, int x, int y) {
     static bool was, moved;
     static int y0, scroll0, lx, ly;
+    int l = list_now();
     if (held) { lx = x; ly = y; }
     if (held && !was) {
         y0 = y;
         moved = false;
-        scroll0 = lists[page].scroll;
+        scroll0 = lists[l].scroll;
         if (asking) {}
         else if (at_title && (y >= Y_TABS || y < H_HEAD || page != SETTINGS)) {
             if (y >= Y_TABS && x >= X_GEAR) open_page(page == SETTINGS ? BAG : SETTINGS);
@@ -496,16 +527,17 @@ static void touch(bool held, int x, int y) {
                 else { for_x = !for_x; if (for_x) say("Toque na ferramenta que vai para o X"); else changed++; }
             }
         }
-    } else if (held && lists[page].n && !asking && y0 >= lists[page].top && y0 < lists[page].top + lists[page].h) {     /* drag the list */
+    } else if (held && lists[l].n && !asking && y0 >= lists[l].top && y0 < lists[l].top + lists[l].h) {     /* drag the list */
         if (abs(y - y0) > 8) moved = true;
-        if (moved) scroll_to(page, scroll0 + y0 - y);
+        if (moved) scroll_to(l, scroll0 + y0 - y);
     } else if (!held && was && !moved) tap(lx, ly);
     was = held;
 }
 
 static void step_list(int d) {
-    int p = page, s = lists[p].sel + d, row = lists[p].row;
+    int p = list_now(), s = lists[p].sel + d, row = lists[p].row;
     if (!lists[p].n) return;
+    if (p == LIKES) { scroll_to(p, lists[p].scroll + d * row); return; }       /* (nothing to choose in it) */
     lists[p].sel = s < 0 ? 0 : s >= lists[p].n ? lists[p].n - 1 : s;
     changed++;
     if (lists[p].sel * row < lists[p].scroll) scroll_to(p, lists[p].sel * row);
@@ -547,6 +579,7 @@ static void pressed(u32 k) {                        /* only while paused */
         changed++;
         return;
     }
+    if (k & KEY_B && page == PEOPLE && person >= 0) { open_person(-1); return; }
     if (k & (KEY_START | KEY_B)) { resume(); return; }
     if (k & (KEY_L | KEY_ZL)) { open_page((page + PAGES - 1) % PAGES); return; }
     if (k & (KEY_R | KEY_ZR)) { open_page((page + 1) % PAGES); return; }
@@ -567,6 +600,21 @@ static void pressed(u32 k) {                        /* only while paused */
         if (dy) step_list(dy);
     } else {
         if (page == SETTINGS && dx) set_group(group + dx);
+        if (page == PEOPLE && person >= 0 && dx) { lists[PEOPLE].sel = (person + dx + BORN) % BORN; open_person(lists[PEOPLE].sel); }
+        else if (page == PEOPLE && person >= 0 && k & KEY_A) {      /* the next one's name */
+            int c = 0, most = lists[LIKES].n * GRID, at = -1;
+            for (; c < most && liked_sel; c++) if (grid[c / GRID][c % GRID] == liked_sel) { at = c; break; }
+            for (c = 1; c <= most; c++) {
+                int g = (at + c) % most, id = grid[g / GRID][g % GRID];
+                if (!id || id == HIDDEN) continue;
+                liked_sel = id;
+                int top = g / GRID * lists[LIKES].row;
+                if (top < lists[LIKES].scroll || top + lists[LIKES].row > lists[LIKES].scroll + lists[LIKES].h) scroll_to(LIKES, top);
+                changed++;
+                break;
+            }
+        }
+        else if (page == PEOPLE && person < 0 && k & KEY_A) { open_person(lists[PEOPLE].sel); return; }
         if (dy && !(page == SETTINGS && group == 3)) step_list(dy);
         if (page == SETTINGS && k & KEY_A) { if (group == 3) all_off(); else tap_patch(lists[SETTINGS].sel); }
     }
@@ -836,6 +884,15 @@ static void ui_tick(void) {
         asking = NULL;
         backup = 0;
         changed++;
+    }
+    int found = taste_news();
+    if (found) {                                    /* (the one who got it: the sprites think alike) */
+        static const char *const thinks[5] = { "ama", "gosta", "acha normal", "não gosta", "odeia" };
+        char t[64];
+        int who = found >> 8 & 255, i = 0;
+        while (i < COUNT(people) && people[i].id != who) i++;
+        snprintf(t, sizeof t, "Gosto descoberto! %s: %s", i < COUNT(people) ? people[i].name : "Duendes", thinks[found & 255]);
+        if (i < COUNT(people) || who == TASTE_SPRITES) say(t);
     }
     if (tick % 30 == 0) changed++;                  /* the time, who is where, a picture just loaded */
 }
@@ -1437,25 +1494,146 @@ static void page_crops(void) {
     list_end(CROPS);
 }
 
+/* the people's page has the Harvest Sprites after the others */
+typedef struct { const char *name; u32 rec; int id, hearts, place, season, day; bool elf, talked, gave; } Person;
+static Person person_at(int i) {
+    Person p;
+    memset(&p, 0, sizeof p);
+    p.elf = i >= COUNT(people);
+    if (p.elf) {
+        u32 r = ELF(i - COUNT(people));
+        p.name = elves[i - COUNT(people)].name;
+        p.id = TASTE_SPRITES;
+        p.hearts = MEM_R16(r + 22);
+        p.gave = (MEM_R16(r + 184) & 0x10) != 0;
+        p.place = s16_at(r + 180) >= 1 && MEM_R16(r + 184) & 7;         /* (hired, and for what) */
+        p.season = s16_at(r + 196); p.day = s16_at(r + 198) + 1;
+    } else {
+        u32 r = PERSON(people[i].id);
+        int f = MEM_R16(r + 30);
+        p.name = people[i].name;
+        p.id = people[i].id;
+        p.hearts = MEM_R16(r + 2) & 255;
+        p.talked = (f & 0x400) != 0;
+        p.gave = (f & 0x200) != 0;
+        p.place = place_of(s16_at(r + 20));
+        p.season = s16_at(r + 36); p.day = s16_at(r + 38) + 1;          /* (kept from 0) */
+    }
+    if (p.season < 0 || p.season > 3 || p.day < 1 || p.day > 30) p.day = 0;
+    return p;
+}
+static const char *whereabouts(const Person *p) {
+    if (p->elf) return p->place ? "Contratado" : "Duende";
+    return p->place >= 0 ? places[p->place].name : p->place == ROAD ? "Na rua" : "Fora da vila";
+}
+static void draw_face(int i, int x, int y) {
+    if (i < COUNT(people)) { draw_head(i, x, y); return; }
+    const u16 *h = art_head(elves[i - COUNT(people)].face);
+    if (h) draw_image(x, y, h, 24, 24, true);
+}
+
+static const char *item_name(int id) {              /* (read from the disc once) */
+    static char names[TASTE_ITEMS][36];
+    if (!names[id][0]) {
+        static Known k;
+        memset(&k, 0, sizeof k);
+        k.id = (u16)id;
+        read_text(&k);
+        snprintf(names[id], sizeof names[id], "%s", k.name);
+    }
+    return names[id];
+}
+
+/* one of them: who it is, and what was found out of their tastes: pictures, a "?" for what was not */
+static void page_person(int i) {
+    static const char *const words[5] = { "Ama", "Gosta", "Normal", "Não gosta", "Odeia" };
+    static const u16 ink[5] = { RED, GREEN, INK, RIPE, SOFT };
+    static u16 ids[5][TASTE_ITEMS];
+    static u8 kinds[256];                           /* 1 known, 2 counted as not known */
+    int n[5] = { 0 }, hidden[5] = { 0 }, all = 0, rows = 0, row = 0;
+    char t[64];
+    Person p = person_at(i);
+    draw_window(2, H_HEAD + 1, 316, Y_LIKES - H_HEAD - 2);
+    draw_face(i, 8, H_HEAD + 5);
+    art_text(38, H_HEAD + 10, 1, LEFT, INK, 56, p.name);
+    draw_hearts(98, H_HEAD + 13, p.hearts);
+    draw_well(X_BACK, H_HEAD + 5, 64, 20, WELL);
+    art_text(X_BACK + 32, H_HEAD + 9, 1, CENTER, INK, 60, "Voltar");
+    bool today = p.day && p.season == s16_at(TIME + 2) && p.day == s16_at(TIME + 4) + 1;
+    if (today) snprintf(t, sizeof t, "Aniversário hoje!");
+    else if (p.day) snprintf(t, sizeof t, "Aniv. %d %s", p.day, season_short[p.season]);
+    else t[0] = 0;
+    art_text(10, H_HEAD + 32, 1, LEFT, today ? RED : SOFT, 98, t);
+    art_text(112, H_HEAD + 32, 1, LEFT, SOFT, 122, whereabouts(&p));
+    art_text(308, H_HEAD + 32, 1, RIGHT, p.gave ? GREEN : SHUT, 0, p.gave ? "Presenteou" : "Presente");
+
+    memset(kinds, 0, sizeof kinds);
+    for (int id = 1; id < TASTE_ITEMS; id++) {
+        int l = taste_of(p.id, id);
+        if (l < 0 || !taste_known(p.id, id)) continue;
+        kinds[taste_kind(id)] = 1;
+        int k = 0;                                  /* (the same thing can have several numbers) */
+        while (k < n[l] && strcmp(item_name(ids[l][k]), item_name(id))) k++;
+        if (k == n[l]) { ids[l][n[l]++] = (u16)id; all++; }
+    }
+    for (int id = 1; id < TASTE_ITEMS; id++) {
+        int l = taste_of(p.id, id), k = taste_kind(id);
+        if (l >= 0 && !kinds[k]) { kinds[k] = 2; hidden[l]++; }
+    }
+    for (int l = 0; l < 5; l++) {                   /* as many "?" as fill the row */
+        int room = GRID - n[l] % GRID;
+        if (hidden[l] > room) hidden[l] = room;
+        for (int j = 0, cells = n[l] + hidden[l]; (j < cells || !j) && rows < COUNT(grid); j += GRID, rows++)
+            for (int k = 0; k < GRID; k++) grid[rows][k] = j + k < n[l] ? ids[l][j + k] : j + k < cells ? HIDDEN : 0;
+    }
+    draw_window(2, Y_LIKES, 316, Y_TABS - Y_LIKES - 1);
+    list_begin(LIKES, rows, 34, Y_LIKES + 18, Y_TABS - 3);
+    for (int l = 0; l < 5; l++) {
+        int cells = n[l] + hidden[l], lines = cells ? (cells + GRID - 1) / GRID : 1;
+        for (int j = 0; j < lines && row < rows; j++, row++) {
+            int y = lists[LIKES].top + row * 34 - lists[LIKES].scroll;
+            if (y + 34 <= lists[LIKES].top || y >= LIST_END(LIKES)) continue;
+            if (!j) art_text(8, y + 11, 1, LEFT, ink[l], 57, words[l]);
+            for (int k = 0; k < GRID; k++) {
+                int id = grid[row][k], x = X_GRID + k * 34, w, h;
+                if (!id) continue;
+                draw_slot(x, y + 1, id != HIDDEN);
+                if (id == HIDDEN) { art_text(x + 17, y + 11, 1, CENTER, WELL, 0, "?"); continue; }
+                const u16 *px = art_item(id, &w, &h);
+                if (px) draw_icon(x + (SLOT - w) / 2, y + 1 + (SLOT - h) / 2, 1, px, w, h);
+                else art_text(x + 16, y + 11, 1, CENTER, INK, 30, item_name(id));
+                if (id == liked_sel) draw_frame(x - 1, y, SLOT + 2, SLOT + 2, 2, CURSOR);
+            }
+        }
+    }
+    list_end(LIKES);
+    int sel = liked_sel;
+    if (sel && taste_known(p.id, sel)) art_text(10, Y_LIKES + 4, 1, LEFT, INK, 190, item_name(sel));
+    else art_text(10, Y_LIKES + 4, 1, LEFT, SOFT, 190, all ? "Toque em um item" : "Dê um presente para descobrir");
+    snprintf(t, sizeof t, all == 1 ? "%d descoberto" : "%d descobertos", all);
+    art_text(308, Y_LIKES + 4, 1, RIGHT, SOFT, 0, t);
+}
+
 static void page_people(void) {
-    int n = COUNT(people);
+    int n = BORN;
     char t[48];
+    int one = person;
+    if (one >= 0) { page_person(one); return; }
     draw_window(2, H_HEAD + 1, 316, H_PAGE - 2);
     for (int i = list_begin(PEOPLE, n, 42, H_HEAD + 3, Y_TABS - 3); i < n; i++) {
         int y = lists[PEOPLE].top + i * 42 - lists[PEOPLE].scroll;
-        u32 r = PERSON(people[i].id);
         if (y >= LIST_END(PEOPLE)) break;
-        int p = place_of(s16_at(r + 20)), f = MEM_R16(r + 30), season = s16_at(r + 36), day = s16_at(r + 38) + 1;      /* (kept from 0) */
-        draw_head(i, 8, y + 8);
-        art_text(40, y + 8, 1, LEFT, INK, 54, people[i].name);
-        draw_hearts(96, y + 10, MEM_R16(r + 2) & 255);
-        art_text(306, y + 8, 1, RIGHT, SOFT, 116, p >= 0 ? places[p].name : p == ROAD ? "Na rua" : "Fora da vila");
-        art_text(40, y + 23, 1, LEFT, f & 0x400 ? GREEN : SHUT, 0, f & 0x400 ? "Conversou" : "Conversar");
-        art_text(112, y + 23, 1, LEFT, f & 0x200 ? GREEN : SHUT, 0, f & 0x200 ? "Presenteou" : "Presente");
-        if (season >= 0 && season < 4 && day > 0 && day <= 30) {
-            bool today = season == s16_at(TIME + 2) && day == s16_at(TIME + 4) + 1;
+        Person p = person_at(i);
+        draw_face(i, 8, y + 8);
+        art_text(40, y + 8, 1, LEFT, INK, 54, p.name);
+        draw_hearts(96, y + 10, p.hearts);
+        art_text(306, y + 8, 1, RIGHT, SOFT, 116, whereabouts(&p));
+        if (!p.elf) art_text(40, y + 23, 1, LEFT, p.talked ? GREEN : SHUT, 0, p.talked ? "Conversou" : "Conversar");
+        art_text(112, y + 23, 1, LEFT, p.gave ? GREEN : SHUT, 0, p.gave ? "Presenteou" : "Presente");
+        if (p.day) {
+            bool today = p.season == s16_at(TIME + 2) && p.day == s16_at(TIME + 4) + 1;
             if (today) snprintf(t, sizeof t, "Aniversário hoje!");
-            else snprintf(t, sizeof t, "Aniv. %d %s", day, season_short[season]);
+            else snprintf(t, sizeof t, "Aniv. %d %s", p.day, season_short[p.season]);
             art_text(306, y + 23, 1, RIGHT, today ? RED : SOFT, 116, t);
         }
         draw_rect(8, y + 41, 298, 1, SHUT);
@@ -1474,10 +1652,6 @@ static const struct { u8 season, day; const char *name, *place; } events[18] = {
     { 3, 14, "Dia do chocolate", "As garotas dão" }, { 3, 24, "Noite Estrelada", "Nas casas" }, { 3, 30, "Véspera de Ano-Novo", "Topo, à noite" },
 };
 
-/* the Harvest Sprites, in the order of their records, and their portraits */
-static const struct { const char *name; u16 face; } elves[7] = {
-    { "Chef", 164 }, { "Nappy", 237 }, { "Timid", 242 }, { "Hoggy", 222 }, { "Staid", 217 }, { "Bold", 227 }, { "Aqua", 232 } };
-#define BORN (COUNT(people) + COUNT(elves))
 #define FARMER_NAME PLAYER              /* 9 of the game's letters */
 #define POWER_BERRIES 0x800712BCu       /* eaten, of 10 (runtime/fixes.c) */
 #define BERRY_FLAGS 0x80071A6Cu         /* 0x200: the Mystic Berry too */
@@ -1517,7 +1691,7 @@ static void page_farm(void) {
         int e = i - BORN, s, d;
         if (e >= 0) { s = events[e].season; d = events[e].day; }
         else {                                      /* (the day is kept from 0, as the calendar's) */
-            u32 at = i < COUNT(people) ? PERSON(people[i].id) + 36 : 0x8007A638u + (u32)(i - COUNT(people)) * 0xF8 + 196;
+            u32 at = i < COUNT(people) ? PERSON(people[i].id) + 36 : ELF(i - COUNT(people)) + 196;
             s = s16_at(at); d = s16_at(at + 2) + 1;
         }
         if (s < 0 || s > 3 || d < 1 || d > 30) continue;
@@ -1530,11 +1704,9 @@ static void page_farm(void) {
         if (y >= LIST_END(FARM)) break;
         {
             if (next[i].person >= 0) {
-                int who = next[i].person, elf = who - COUNT(people);
-                const u16 *h = elf < 0 ? NULL : art_head(elves[elf].face);
-                if (elf < 0) draw_head(who, 142, y + 1);
-                else if (h) draw_image(142, y + 1, h, 24, 24, true);
-                art_text(170, y + 1, 1, LEFT, INK, 136, elf < 0 ? people[who].name : elves[elf].name);
+                int who = next[i].person;
+                draw_face(who, 142, y + 1);
+                art_text(170, y + 1, 1, LEFT, INK, 136, who < COUNT(people) ? people[who].name : elves[who - COUNT(people)].name);
                 snprintf(t, sizeof t, "Aniversário");
             } else {
                 draw_box(142, y + 1, 24, 23, 3, SOFT);                      /* a calendar's leaf */
@@ -1713,7 +1885,7 @@ static void painter_main(void *arg) {
     (void)arg;
     u32 done = 0;
     while (!g_cfg.disc_path[0] && !quit) svcSleepThread(50000000);   /* the game looks for its disc first */
-    if (!quit) art_start();
+    if (!quit) { art_start(); tastes_load(); }
     while (!quit) {
         if (changed != done && (notebook != NB_OPEN || shot)) {
             done = changed;
@@ -1729,8 +1901,10 @@ static void painter_main(void *arg) {
         }
         if (backup == 1) backup = copy_card() ? 2 : 3;
         if (store) { store = false; save_options(); }
+        if (!tastes_write()) say("Não consegui gravar os gostos no cartão SD");
         svcSleepThread(16000000);
     }
+    tastes_write();
 }
 
 void ui_start(void) {

@@ -24,7 +24,7 @@ WRAPPED := dma_write spu_catch_up spu_run spu_write16 spu_read16 spu_dma_write s
 ifneq ($(findstring GPU_PROFILE,$(EXTRA)),)
 WRAPPED += gte_command mem_read32_slow
 endif
-WRAPPED += birthday_text_loaded
+WRAPPED += birthday_text_loaded gift_liked gift_sprite memcard_diary_menu
 WRAP   := $(foreach f,$(WRAPPED),-Wl,--wrap=$(f))
 
 GEN    := $(wildcard $(ROOT)/generated/*.c)

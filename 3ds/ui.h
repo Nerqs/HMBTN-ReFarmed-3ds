@@ -13,6 +13,18 @@ bool ui_played(void);                                       /* the player has be
 void ui_meter(const char lines[6][48]);                     /* the system page's text */
 bool ui_script(const char *key, const char *val);           /* hmbtn.ini, testing: touch, uishots, bagtest */
 
+/* tastes.c: what the people think of things, as far as it was found out */
+#define TASTE_PEOPLE 37                 /* the game's numbers of people */
+#define TASTE_ITEMS 352
+#define TASTE_SPRITES 27                /* all seven */
+int  taste_of(int person, int item);                        /* 0 loves ... 4 hates, -1 nothing */
+int  taste_kind(int item);                                  /* the same for things that are liked alike, -1 not for giving */
+bool taste_known(int person, int item);
+int  taste_news(void);                                      /* just found out: 1 << 16 | person << 8 | taste, else 0 */
+void tastes_frame(int frame, bool title, bool control);
+void tastes_load(void);                                     /* these two: the painter's thread */
+bool tastes_write(void);
+
 /* ui_draw.c: a 320x240 picture in memory, sent to the screen when it is finished */
 enum { LEFT, CENTER, RIGHT };
 bool draw_start(void);
@@ -49,4 +61,5 @@ int  art_width_n(const char *utf8, int bytes);
 void art_icon(int x, int y, int page_x, int page_y, int u, int v);
 void art_ground(int x, int y, int w, int h);
 const u16 *art_map(int season);                             /* 320x176 */
+const u16 *art_item(int item, int *w, int *h);              /* for draw_icon; NULL: it has none */
 const u16 *art_head(int face);                              /* 24x24 */

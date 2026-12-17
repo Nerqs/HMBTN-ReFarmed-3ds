@@ -176,7 +176,7 @@ static void watchdog(void *arg) {
         told = true;
         FILE *f = fopen(DATA_DIR "freeze.log", "w");
         if (!f) continue;
-        fprintf(f, "version 7.11, no new frame after %lu; game at %08lX, ra %08lX, sp %08lX, area %d\n", (unsigned long)n, (unsigned long)g_cpu.cur_func,
+        fprintf(f, "version 7.12, no new frame after %lu; game at %08lX, ra %08lX, sp %08lX, area %d\n", (unsigned long)n, (unsigned long)g_cpu.cur_func,
                 (unsigned long)g_cpu.r[31], (unsigned long)g_cpu.r[29], *(uint16_t *)(g_ram + 0x71AFE));
         fprintf(f, "better3d %d interp %d abswap %d, main thread: %s\n", g_cfg.better3d, g_cfg.interp, g_cfg.abswap, main_stage);
         for (int i = 0; i < 3; i++) { fprintf(f, "%08lX %08lX  ", (unsigned long)g_cpu.cur_func, (unsigned long)g_cpu.r[31]); game_clock(f); svcSleepThread(50000000); }
@@ -314,7 +314,7 @@ static void update_stats(int frame) {
     snprintf(m[2], 48, "Placa de vídeo: %.1f ms  (%s)", (double)hw_gpu_ms, g_gpu_hw ? "ligada" : "desligada");
     snprintf(m[3], 48, "Som: %.1f ms, %s, %lu falhas", ms(sn - last_snd) / n, audio_state, (unsigned long)audio_gaps);
     snprintf(m[4], 48, "Imagens novas: %.0f por segundo", shown);
-    snprintf(m[5], 48, "Versão 7.11, %s 3DS/2DS", new_3ds ? "New" : "Old");
+    snprintf(m[5], 48, "Versão 7.12, %s 3DS/2DS", new_3ds ? "New" : "Old");
     ui_meter(m);
     ld = a; lc = b; lr = r; lw = w; last_snd = sn;
     if (perf) {

@@ -335,3 +335,46 @@ const u16 *art_head(int face) {
     heads[k].ok = true;
     return heads[k].px;
 }
+
+/* a thing's own picture: a sector of A_FILE.BIN each, which from 0x100 is a pack of a palette, the thing
+ * broken on the ground and the thing as it is, in either order (800D6A94 loads it when it is carried).
+ * The tables before it say which: first picture of the first animation -> its piece -> a rectangle. */
+#define ITEM_PICTURES 0x3C19000u
+const u16 *art_item(int item, int *w, int *h) {
+    static struct { bool tried; u8 w, h; u16 *px; } kept[TASTE_ITEMS];
+    static u8 b[2048];
+    static u16 px[8 * 32], pal[16];
+    if (item <= 0 || item >= TASTE_ITEMS) return NULL;
+    if (!kept[item].tried) {
+        kept[item].tried = true;
+        if (!art_read(ITEM_PICTURES + (u32)item * 2048u, b, sizeof b)) return NULL;
+        const u8 *k = b + 0x100;
+        u32 size = sizeof b - 0x100;
+        int x = 0, y = 0, pw = 0, ph = 0, pal_x = -1, pal_y = 0;
+        u32 at = word(b + 28) + 2;                      /* 800D6BAC */
+        if (at > sizeof b - 2) return NULL;
+        if ((at = word(b + 32) + half(b + at)) > sizeof b - 2) return NULL;
+        if ((at = word(b + 20) + half(b + at) * 4u) > sizeof b - 4) return NULL;
+        if ((at = word(b + 24) + half(b + at + 2) + half(b + at) * 12u - 12) > sizeof b - 2) return NULL;
+        if ((at = word(b + 16) + half(b + at) * 8u) > sizeof b - 8) return NULL;
+        int want_x = half(b + at), want_y = half(b + at + 2);
+        if (k[0] != 0x0D || k[1] != 0x10) return NULL;
+        for (u32 p = 4, i = 0; i < half(k + 2) && p + 12 < size; i++, p += 12 + (((word(k + p) & 0xFFFFFF) + 3) & ~3u)) {
+            if (half(k + p + 10) == 1) { pal_x = half(k + p + 4); pal_y = half(k + p + 6); }
+            else if (half(k + p + 4) == want_x && half(k + p + 6) == want_y) { x = half(k + p + 4); y = half(k + p + 6); pw = half(k + p + 8); ph = half(k + p + 10); }
+        }
+        if (pal_x < 0 || pw < 1 || pw > 8 || ph < 1 || ph > 32) return NULL;
+        memset(px, 0, sizeof px);
+        if (!unpack(k, size, px, x, y, 8, 32, false) || !unpack(k, size, pal, pal_x, pal_y, 16, 1, false)) return NULL;
+        u16 *o = calloc(32 * 32, 2);
+        if (!o) return NULL;
+        for (int j = 0; j < ph; j++)
+            for (int i = 0; i < pw * 4; i++) o[j * 32 + i] = pal[px[j * 8 + i / 4] >> (i & 3) * 4 & 15];
+        kept[item].px = o;
+        kept[item].w = (u8)(pw * 4);
+        kept[item].h = (u8)ph;
+    }
+    *w = kept[item].w;
+    *h = kept[item].h;
+    return kept[item].px;
+}
