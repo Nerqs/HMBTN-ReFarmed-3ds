@@ -295,7 +295,7 @@ const u16 *art_map(int season) {
 }
 
 /* a person's head, 24 x 24, made from the first of their portraits; 0 = clear */
-#define HEADS 33
+#define HEADS 40
 static struct { u16 face; bool tried, ok; u16 px[24 * 24]; } heads[HEADS];
 const u16 *art_head(int face) {
     static u8 b[6144];

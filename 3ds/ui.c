@@ -113,7 +113,10 @@ static struct { int kind, row, col; } bag_sel = { TOOL, 0, 2 };   /* columns 0 a
 static int place_sel = -1;
 static int second, second_stored;       /* the tool of the X button: it stays in the rucksack until it is used */
 static bool for_x;                      /* the next tool touched is for X */
-static Thing shown_thing;               /* the last one touched: the text under the rucksack is about it */
+static Thing shown_thing;               /* the last one touched or picked up: the text under the rucksack is about it */
+#define TEXT_TICKS 240                  /* two lines of a description: 4 seconds */
+static int shown_at;                    /* ... since this tick, */
+static volatile int shown_for;          /* ... for so many: until it has been read */
 static Patch *volatile asking;          /* the question on the screen: this one changes the save */
 static volatile int backup;             /* 1 asked for, 2 done, 3 could not */
 static volatile bool store;             /* hmbtn.ini to be written */
@@ -129,6 +132,7 @@ static volatile enum { NB_OFF, NB_OPENING, NB_OPEN, NB_CLOSING } notebook;   /* 
 static int notebook_until;
 
 static void open_page(int p);
+static void show_thing(const Thing *t) { shown_thing = *t; shown_at = tick; shown_for = TEXT_TICKS; changed++; }
 static void say(const char *s) { snprintf(note, sizeof note, "%s", s); note_until = tick + 110; changed++; }
 
 /* ------------------------------------------------------------------ changing the tool / the item */
@@ -481,7 +485,7 @@ static void touch(bool held, int x, int y) {
             for (int kind = 0; kind < 2; kind++) {
                 for (int i = 0; i < 8; i++) {
                     if (!in(x, y, SLOT_X(i) - 1, SLOT_Y(kind, i), 54, SLOT)) continue;
-                    if (now.bag[kind][i].id) shown_thing = now.bag[kind][i];
+                    if (now.bag[kind][i].id) show_thing(&now.bag[kind][i]);
                     if (kind == TOOL && for_x) set_second(i); else choose(kind, i);
                 }
             }
@@ -548,7 +552,7 @@ static void pressed(u32 k) {                        /* only while paused */
     if (k & (KEY_R | KEY_ZR)) { open_page((page + 1) % PAGES); return; }
     int dx = !!(k & KEY_RIGHT) - !!(k & KEY_LEFT), dy = !!(k & KEY_DOWN) - !!(k & KEY_UP);
     if (page == BAG) {
-        if (dx | dy) { step_bag(dx, dy); note[0] = 0; }     /* (the hint covers the text) */
+        if (dx | dy) { step_bag(dx, dy); shown_at = tick; note[0] = 0; }     /* (the hint covers the text) */
         int at = bag_sel.col < 2 ? -1 : bag_sel.row * 4 + bag_sel.col - 2;
         if (k & (KEY_A | KEY_Y)) {
             if (at >= 0) choose(bag_sel.kind, at);
@@ -825,6 +829,7 @@ static void run_gifts(void) {
 static void ui_tick(void) {
     tick++;
     if (note[0] && tick > note_until) { note[0] = 0; changed++; }
+    if (!paused && shown_thing.id && tick - shown_at >= shown_for) { shown_thing.id = 0; changed++; }
     if (asking && backup > 1) {
         if (backup == 2) set_patch(asking);
         else say("Não consegui copiar o save: nada mudou");
@@ -883,6 +888,10 @@ void ui_frame(int frame, bool held, int x, int y) {
             if (id != second) { second = id; store = true; }
         }
         had = demo ? 0 : c.hand[TOOL].id;
+        static bool had_hands;                      /* (not for what a diary starts with) */
+        u16 held = c.hand[ITEM].id;
+        if (had_hands && held && held != now.hand[ITEM].id) show_thing(&c.hand[ITEM]);
+        had_hands = now.in_game != 0;
         if (memcmp(&c, &now, sizeof c)) { now = c; changed++; }
     }
     follow_plan();
@@ -1034,8 +1043,9 @@ static void header(const Carried *c) {
         int season = s16_at(TIME + 2) & 3, hour = s16_at(TIME + 8), minute = s16_at(TIME + 10) / 10 * 10, day = s16_at(TIME + 6);
         char t[40];
         art_icon(6, 2, icon[season].x, 0, 0, icon[season].y);
-        snprintf(t, sizeof t, "%d de %s, %s", s16_at(TIME + 4) + 1, seasons[season], weekdays[day >= 0 && day < 7 ? day : 0]);
-        art_text(22, 3, 1, LEFT, INK, 150, t);
+        const char *week = weekdays[day >= 0 && day < 7 ? day : 0];
+        snprintf(t, sizeof t, "%d de %s. %s Ano %d", s16_at(TIME + 4) + 1, seasons[season], week, s16_at(TIME) + 1);
+        art_text(22, 3, 1, LEFT, INK, 0, t);
         int left = s16_at(STAMINA), most = s16_at(STAMINA + 2);
         if (c->basket >= 0) {                       /* it is carried: how full, on every page */
             snprintf(t, sizeof t, "Cesta %d/%d", c->basket, BASKET_MOST);
@@ -1225,15 +1235,15 @@ static void page_bag(const Carried *c) {
             about_it = kind == ITEM ? c->hand[ITEM] : bag_sel.col ? x_tool : c->hand[TOOL];
         }
     }
-    draw_window(2, Y_TEXT, 316, Y_TABS - Y_TEXT);
+    if (!about_it.id && !paused) return;
     for (int k = 0; about_it.id && k < 2; k++) {     /* (the one touched, as it is now) */
         if (c->hand[k].id == about_it.id) { about_it = c->hand[k]; break; }
         int i = 0;
         while (i < 8 && c->bag[k][i].id != about_it.id) i++;
         if (i < 8) { about_it = c->bag[k][i]; break; }
     }
-    if (!about_it.id && !paused) about_it = c->hand[ITEM].id ? c->hand[ITEM] : c->hand[TOOL];
-    if (!about_it.id) { art_text(8, Y_TEXT + 3, 1, LEFT, SOFT, 300, paused ? "Lugar vazio" : "Toque em algo da bolsa para pegar na mão"); return; }
+    draw_window(2, Y_TEXT, 316, Y_TABS - Y_TEXT);
+    if (!about_it.id) { art_text(8, Y_TEXT + 3, 1, LEFT, SOFT, 300, "Lugar vazio"); return; }
     const Known *k = about(about_it.id);
     int use = tool_use(about_it.id);
     art_text(8, Y_TEXT + 2, 1, LEFT, INK, 160, k->name);
@@ -1255,7 +1265,8 @@ static void page_bag(const Carried *c) {
         art_text(312, Y_TEXT + 2, 1, RIGHT, basket_colour(have), 0, t);
     }
     int lines = draw_lines(8, 0, 302, 999, 0, SOFT, k->text), turns = (lines + 1) / 2;
-    draw_lines(8, Y_TEXT + 13, 302, turns > 1 ? tick / 240 % turns * 2 : 0, 2, SOFT, k->text);
+    draw_lines(8, Y_TEXT + 13, 302, turns > 1 ? (tick - shown_at) / TEXT_TICKS % turns * 2 : 0, 2, SOFT, k->text);
+    shown_for = TEXT_TICKS * (turns > 1 ? turns : 1);
 }
 
 static void draw_head(int i, int x, int y) {
@@ -1434,7 +1445,7 @@ static void page_people(void) {
         int y = lists[PEOPLE].top + i * 42 - lists[PEOPLE].scroll;
         u32 r = PERSON(people[i].id);
         if (y >= LIST_END(PEOPLE)) break;
-        int p = place_of(s16_at(r + 20)), f = MEM_R16(r + 30), season = s16_at(r + 36), day = s16_at(r + 38);
+        int p = place_of(s16_at(r + 20)), f = MEM_R16(r + 30), season = s16_at(r + 36), day = s16_at(r + 38) + 1;      /* (kept from 0) */
         draw_head(i, 8, y + 8);
         art_text(40, y + 8, 1, LEFT, INK, 54, people[i].name);
         draw_hearts(96, y + 10, MEM_R16(r + 2) & 255);
@@ -1463,28 +1474,52 @@ static const struct { u8 season, day; const char *name, *place; } events[18] = {
     { 3, 14, "Dia do chocolate", "As garotas dão" }, { 3, 24, "Noite Estrelada", "Nas casas" }, { 3, 30, "Véspera de Ano-Novo", "Topo, à noite" },
 };
 
+/* the Harvest Sprites, in the order of their records, and their portraits */
+static const struct { const char *name; u16 face; } elves[7] = {
+    { "Chef", 164 }, { "Nappy", 237 }, { "Timid", 242 }, { "Hoggy", 222 }, { "Staid", 217 }, { "Bold", 227 }, { "Aqua", 232 } };
+#define BORN (COUNT(people) + COUNT(elves))
+#define FARMER_NAME PLAYER              /* 9 of the game's letters */
+#define POWER_BERRIES 0x800712BCu       /* eaten, of 10 (runtime/fixes.c) */
+#define BERRY_FLAGS 0x80071A6Cu         /* 0x200: the Mystic Berry too */
+
 static void page_farm(void) {
     char t[64];
     int today = s16_at(TIME + 2) * 30 + s16_at(TIME + 4) + 1;
     draw_window(2, H_HEAD + 1, 134, 131);
     draw_window(138, H_HEAD + 1, 180, 131);
     MENU_ICON(10, H_HEAD + 8, 96, 71);
-    snprintf(t, sizeof t, "Ano %d", s16_at(TIME) + 1);
-    art_text(42, H_HEAD + 15, 1, LEFT, INK, 0, t);
-    art_text(10, H_HEAD + 40, 1, LEFT, SOFT, 0, "Energia");
-    draw_bar(64, H_HEAD + 41, 64, 9, s16_at(STAMINA), s16_at(STAMINA + 2), RGB(96, 180, 50));
-    art_text(10, H_HEAD + 58, 1, LEFT, SOFT, 0, "Cansaço");
-    draw_bar(64, H_HEAD + 59, 64, 9, s16_at(STAMINA + 4), 100, RGB(230, 120, 40));
-    MENU_ICON(10, H_HEAD + 78, 120, 0);
+    u16 g[9];
+    for (u32 i = 0; i < 9; i++) g[i] = (u16)MEM_R16(FARMER_NAME + i * 2);
+    if (!plain(g, 9, t, sizeof t)) snprintf(t, sizeof t, "Você");
+    art_text(42, H_HEAD + 15, 1, LEFT, INK, 90, t);
+    int berries = s16_at(POWER_BERRIES), all = 10 + !!(MEM_R32(BERRY_FLAGS) & 0x200);
+    berries = berries < 0 ? 0 : berries > 10 ? 10 : berries;
+    art_text(10, H_HEAD + 37, 1, LEFT, SOFT, 0, "Frutas secretas");
+    snprintf(t, sizeof t, berries < 10 ? "%d/10" : "%d", berries);       /* ("10/10" has no room) */
+    art_text(128, H_HEAD + 37, 1, RIGHT, berries == 10 ? GREEN : INK, 0, t);
+    for (int i = 0; i < all; i++) {                 /* the 11th: the Mystic Berry, only once it was eaten */
+        int x = 10 + i * (all > 10 ? 11 : 12);
+        if (i == 10) draw_box(x, H_HEAD + 51, 8, 8, 4, RGB(90, 60, 190));
+        else if (i < berries) MENU_ICON(x, H_HEAD + 51, 248, 148);
+        else { draw_box(x + 1, H_HEAD + 52, 6, 6, 3, SHUT); }
+    }
+    art_text(10, H_HEAD + 66, 1, LEFT, SOFT, 0, "Energia");
+    draw_bar(64, H_HEAD + 67, 64, 9, s16_at(STAMINA), s16_at(STAMINA + 2), RGB(96, 180, 50));
+    art_text(10, H_HEAD + 82, 1, LEFT, SOFT, 0, "Cansaço");
+    draw_bar(64, H_HEAD + 83, 64, 9, s16_at(STAMINA + 4), 100, RGB(230, 120, 40));
+    MENU_ICON(10, H_HEAD + 100, 120, 0);
     snprintf(t, sizeof t, "%lu G", (unsigned long)MEM_R32(MONEY));
-    art_text(42, H_HEAD + 86, 1, LEFT, INK, 0, t);
+    art_text(42, H_HEAD + 108, 1, LEFT, INK, 0, t);
     art_text(144, H_HEAD + 5, 1, LEFT, INK, 170, "Próximos dias");
-    static struct { int when, person, event; } next[COUNT(people) + COUNT(events)];
+    static struct { int when, person, event; } next[BORN + COUNT(events)];
     int n = 0;
-    for (int i = 0; i < COUNT(people) + COUNT(events); i++) {               /* in order, over the year ahead */
-        int e = i - COUNT(people), s, d;
+    for (int i = 0; i < BORN + COUNT(events); i++) {               /* in order, over the year ahead */
+        int e = i - BORN, s, d;
         if (e >= 0) { s = events[e].season; d = events[e].day; }
-        else { s = s16_at(PERSON(people[i].id) + 36); d = s16_at(PERSON(people[i].id) + 38); }
+        else {                                      /* (the day is kept from 0, as the calendar's) */
+            u32 at = i < COUNT(people) ? PERSON(people[i].id) + 36 : 0x8007A638u + (u32)(i - COUNT(people)) * 0xF8 + 196;
+            s = s16_at(at); d = s16_at(at + 2) + 1;
+        }
         if (s < 0 || s > 3 || d < 1 || d > 30) continue;
         int when = (s * 30 + d - today + 120) % 120, k = n++;
         while (k && next[k - 1].when > when) { next[k] = next[k - 1]; k--; }
@@ -1495,8 +1530,11 @@ static void page_farm(void) {
         if (y >= LIST_END(FARM)) break;
         {
             if (next[i].person >= 0) {
-                draw_head(next[i].person, 142, y + 1);
-                art_text(170, y + 1, 1, LEFT, INK, 136, people[next[i].person].name);
+                int who = next[i].person, elf = who - COUNT(people);
+                const u16 *h = elf < 0 ? NULL : art_head(elves[elf].face);
+                if (elf < 0) draw_head(who, 142, y + 1);
+                else if (h) draw_image(142, y + 1, h, 24, 24, true);
+                art_text(170, y + 1, 1, LEFT, INK, 136, elf < 0 ? people[who].name : elves[elf].name);
                 snprintf(t, sizeof t, "Aniversário");
             } else {
                 draw_box(142, y + 1, 24, 23, 3, SOFT);                      /* a calendar's leaf */
