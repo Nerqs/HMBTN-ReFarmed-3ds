@@ -52,7 +52,8 @@ void snd_thread_report(FILE *f);
 void snd_thread_frame(void);
 
 /* audio_3ds.c */
-void audio_push(const int16_t *stereo, int frames);
+void audio_push(const int16_t *stereo, int frames, bool hurried);
+extern bool snd_hurried;                            /* the frames run now are run at full speed */
 extern const char *audio_state;
 extern u32 audio_gaps;
 void audio_start(void);

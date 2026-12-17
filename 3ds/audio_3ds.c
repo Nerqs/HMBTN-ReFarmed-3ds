@@ -45,9 +45,9 @@ void audio_stop(void) {
 
 /* The game makes sound at its own speed.  When it runs slower than the console the reserve shrinks:
  * play a little slower then, instead of running dry over and over. */
+static float rate = 1.0f;
 static void follow_speed(int queued) {
-    static float rate = 1.0f;
-    float want = queued >= START - 1 ? 1.0f : 0.6f + 0.4f * (float)queued / (START - 1);
+    float want = queued >= START - 1 ? 1.0f : 0.8f + 0.2f * (float)queued / (START - 1);
     if (queued > BLOCKS - 6) want = 1.02f;
     rate += (want - rate) * 0.08f;
     ndspChnSetRate(0, 44100.0f * rate);
@@ -64,7 +64,12 @@ static void submit(void) {
 static bool rested;
 void audio_pause(void) { rested = true; }
 
-void audio_push(const int16_t *stereo, int frames) {
+/* A wait that runs at full speed (loading, the memory card, a scene skipped) makes more sound than there
+ * is time for, with the music standing on its last notes: it is faded out, and back in afterwards. */
+#define FADE 2048                                   /* samples: 46 ms out, a quarter of it in */
+static int level = FADE;
+
+void audio_push(const int16_t *stereo, int frames, bool hurried) {
     if (opt_hash) {                                 /* testing: a checksum for each second of sound */
         static FILE *f;
         static u32 h = 2166136261u, n, sec;
@@ -75,10 +80,18 @@ void audio_push(const int16_t *stereo, int frames) {
         }
     }
     if (!ok) return;
+    if (hurried && !level && !fill) return;
     while (frames > 0) {
         if (busy(cur)) return;                      /* ahead of the sound hardware: drop */
         int n = BLOCK - fill < frames ? BLOCK - fill : frames;
-        memcpy(wave[cur].data_pcm16 + fill * 2, stereo, (size_t)n * 4);
+        int16_t *to = wave[cur].data_pcm16 + fill * 2;
+        if (!hurried && level == FADE) memcpy(to, stereo, (size_t)n * 4);
+        else for (int i = 0; i < n; i++) {
+            if (hurried) { if (level) level--; }
+            else if ((level += 4) > FADE) level = FADE;
+            to[i * 2] = (int16_t)(stereo[i * 2] * level / FADE);
+            to[i * 2 + 1] = (int16_t)(stereo[i * 2 + 1] * level / FADE);
+        }
         fill += n;
         stereo += n * 2;
         frames -= n;
@@ -93,6 +106,7 @@ void audio_push(const int16_t *stereo, int frames) {
             rested = false;
         }
         submit();
+        if (hurried && !level) { rested = true; rate = 1.0f; ndspChnSetRate(0, 44100.0f); return; }      /* silent: the reserve is built anew after it */
         int queued = 0;
         for (int i = 0; i < BLOCKS; i++) queued += busy(i);
         follow_speed(queued);

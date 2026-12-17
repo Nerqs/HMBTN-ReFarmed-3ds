@@ -9,6 +9,7 @@
 #include "spu.h"
 
 int opt_sndthread = 1;
+bool snd_hurried;
 volatile u32 tick_snd;
 u32 snd_syncs;
 
@@ -71,7 +72,7 @@ static void worker_main(void *arg) {
             if (cd) { copy_out(data, r + 1, n); len += n; }
             cd_data = cd ? data : NULL;
             __real_spu_run((int)n, out);
-            audio_push(out, (int)n);
+            audio_push(out, (int)n, c >> 17 & 1);
             break;
         }
         case T_MARK:
@@ -169,7 +170,7 @@ void __wrap_spu_run(int samples, int16_t *out) {
             if (!__real_cdrom_audio_sample(&l, &r)) l = r = 0;
         }
     }
-    ring[p & MASK] = (u32)T_RUN << 28 | (n ? 1u << 16 : 0) | (u32)samples;
+    ring[p & MASK] = (u32)T_RUN << 28 | (snd_hurried ? 1u << 17 : 0) | (n ? 1u << 16 : 0) | (u32)samples;
     publish(p + 1 + n);
     /* the sound unit's own interrupt must reach the game at the right moment */
     if ((regs[0x1AA >> 1] & 0x8040) == 0x8040) snd_thread_sync();
@@ -177,7 +178,7 @@ void __wrap_spu_run(int samples, int16_t *out) {
 
 /* called by the scheduler with what spu_run returned */
 void platform_audio_push(const int16_t *stereo, int frames) {
-    if (!worker) audio_push(stereo, frames);
+    if (!worker) audio_push(stereo, frames, snd_hurried);
 }
 
 void snd_thread_frame(void) {

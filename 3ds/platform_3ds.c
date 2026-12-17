@@ -176,7 +176,7 @@ static void watchdog(void *arg) {
         told = true;
         FILE *f = fopen(DATA_DIR "freeze.log", "w");
         if (!f) continue;
-        fprintf(f, "version 7.10, no new frame after %lu; game at %08lX, ra %08lX, sp %08lX, area %d\n", (unsigned long)n, (unsigned long)g_cpu.cur_func,
+        fprintf(f, "version 7.11, no new frame after %lu; game at %08lX, ra %08lX, sp %08lX, area %d\n", (unsigned long)n, (unsigned long)g_cpu.cur_func,
                 (unsigned long)g_cpu.r[31], (unsigned long)g_cpu.r[29], *(uint16_t *)(g_ram + 0x71AFE));
         fprintf(f, "better3d %d interp %d abswap %d, main thread: %s\n", g_cfg.better3d, g_cfg.interp, g_cfg.abswap, main_stage);
         for (int i = 0; i < 3; i++) { fprintf(f, "%08lX %08lX  ", (unsigned long)g_cpu.cur_func, (unsigned long)g_cpu.r[31]); game_clock(f); svcSleepThread(50000000); }
@@ -314,7 +314,7 @@ static void update_stats(int frame) {
     snprintf(m[2], 48, "Placa de vídeo: %.1f ms  (%s)", (double)hw_gpu_ms, g_gpu_hw ? "ligada" : "desligada");
     snprintf(m[3], 48, "Som: %.1f ms, %s, %lu falhas", ms(sn - last_snd) / n, audio_state, (unsigned long)audio_gaps);
     snprintf(m[4], 48, "Imagens novas: %.0f por segundo", shown);
-    snprintf(m[5], 48, "Versão 7.10, %s 3DS/2DS", new_3ds ? "New" : "Old");
+    snprintf(m[5], 48, "Versão 7.11, %s 3DS/2DS", new_3ds ? "New" : "Old");
     ui_meter(m);
     ld = a; lc = b; lr = r; lw = w; last_snd = sn;
     if (perf) {
@@ -373,8 +373,11 @@ void platform_frame(void) {
     const u64 period = (u64)(SYSCLOCK_ARM11 / 59.2898);
     next_frame += period;
     u64 now = svcGetSystemTick();
-    if (now > next_frame + 3 * period) next_frame = now;
-    else if (memcard_busy() | loading() | quick_skipping()) next_frame = now;     /* fastcard, skipscenes: as fast as it goes */
+    bool hurry = memcard_busy() | loading() | quick_skipping();     /* fastcard, skipscenes: as fast as it goes */
+    static int calm = 3;
+    calm = hurry ? 0 : calm + (calm < 3);
+    snd_hurried = calm < 3;                          /* (a frame or two at the normal pace in between stay silent too) */
+    if (hurry || now > next_frame + 3 * period) next_frame = now;
     else if (now < next_frame) svcSleepThread((s64)((double)(next_frame - now) * 1e9 / SYSCLOCK_ARM11));
 
     if (!aptMainLoop() || (close_at && frame >= close_at)) port_close();
