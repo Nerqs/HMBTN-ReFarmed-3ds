@@ -6,7 +6,7 @@
   3. compiles the runtime + the generated code into a native program      -> build/
   4. puts a ready-to-play folder together                                  -> dist/
 
-usage: python build.py [--disc PATH] [--lang pt|id|de|es|ja] [--pak] [--zip] [--into DIR] [--linux] [--debug] [--jobs N] [--clean]
+usage: python build.py [--disc PATH] [--lang pt|id|de|es|ja] [--pak] [--zip] [--into DIR] [--linux] [--3ds [--sd DIR]] [--debug] [--jobs N] [--clean]
 
   --disc PATH  your disc image (.cue or .bin); default: the first .cue (or .bin) in disc/
   --lang pt    the game's text in Brazilian Portuguese: downloads a fan translation's patch, applies it to
@@ -26,6 +26,9 @@ usage: python build.py [--disc PATH] [--lang pt|id|de|es|ja] [--pak] [--zip] [--
   --into DIR   put the game into DIR (a folder you play from) instead of dist/; nothing there is
                deleted (the launcher's "Build from my disc" page uses it)
   --linux      on Windows: cross-build the Linux version (run "python tools/fetch_deps.py --linux")
+  --3ds        the Nintendo 3DS version (needs devkitPro with the 3ds-dev packages) -> dist/3ds/; with --lang
+               pt the game's text is in Portuguese: texto-pt.dat, beside it, has what that changes on the disc
+  --sd DIR     with --3ds: also copy the game and your disc image to 3ds/hmbtn/ on the SD card at DIR
   --debug      unoptimised build with a console window, for development
   --clean      rebuild everything from scratch
 
@@ -33,7 +36,7 @@ Windows needs the toolchain in deps/ first:  python tools/fetch_deps.py
 Linux needs a C compiler and the SDL2 development package (e.g. apt install build-essential libsdl2-dev).
 macOS (experimental) needs the Xcode command line tools and SDL2 (xcode-select --install; brew install sdl2).
 """
-import glob, hashlib, os, platform, shutil, subprocess, sys
+import glob, hashlib, os, platform, shutil, struct, subprocess, sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
@@ -449,6 +452,58 @@ def build_launcher():
         print('WARNING: the launcher exe could not be built:\n' + (r.stdout + r.stderr)[-1500:])
 
 
+def build_3ds(jobs, clean):
+    """compile with devkitARM; returns the path of the .3dsx"""
+    cmd = 'make -C 3ds -j%d' % (jobs or os.cpu_count() or 4)
+    if clean:
+        cmd = 'make -C 3ds clean && ' + cmd
+    shell = ['sh', '-c', cmd]
+    if platform.system() == 'Windows':
+        bash = r'C:\devkitPro\msys2\usr\bin\bash.exe'
+        if not os.path.exists(bash):
+            sys.exit('devkitPro not found (%s) - install it from https://devkitpro.org' % bash)
+        shell = [bash, '-lc', 'cd "$(cygpath -u "$HMBTN_ROOT")" && ' + cmd]
+    if subprocess.call(shell, cwd=ROOT, env=dict(os.environ, HMBTN_ROOT=ROOT)):
+        sys.exit('3DS BUILD FAILED')
+    return os.path.join(ROOT, 'build', '3ds', 'hmbtn.3dsx')
+
+
+def make_disc_patch(base, img, path):
+    """the 2352-byte sectors of img that differ from the player's disc image (3ds/disc_patch.c): what
+    the console needs besides that image, a few MB instead of a second disc"""
+    numbers, sectors, at = [], [], 0
+    with open(base, 'rb') as a, open(img, 'rb') as b:
+        while True:
+            x, y = a.read(2352 * 256), b.read(2352 * 256)
+            if len(x) != len(y):
+                sys.exit('the translated image is not as long as yours: %s' % base)
+            if not x:
+                break
+            if x != y:
+                for i in range(0, len(x), 2352):
+                    if x[i:i + 2352] != y[i:i + 2352]:
+                        numbers.append(at + i // 2352)
+                        sectors.append(y[i:i + 2352])
+            at += len(x) // 2352
+    with open(path, 'wb') as f:
+        f.write(b'HMBTNTX1' + struct.pack('<%dI' % (len(numbers) + 1), len(numbers), *numbers) + b''.join(sectors))
+
+
+def copy_to_sd(sd, out_dir, names, bin_path):
+    """the built files and the player's disc image to 3ds/hmbtn/ on the SD card; saves and options stay"""
+    to = os.path.join(sd, '3ds', 'hmbtn')
+    os.makedirs(to, exist_ok=True)
+    files = [os.path.join(out_dir, n) for n in names]
+    name = os.path.basename(bin_path)
+    if not glob.glob(os.path.join(glob.escape(to), '*.cue')):       # (the card may have the image already)
+        files.append(bin_path)
+        with open(os.path.join(to, os.path.splitext(name)[0] + '.cue'), 'w', encoding='utf-8', newline='\r\n') as f:
+            f.write('FILE "%s" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n' % name)
+    for f in files:
+        print('copying to the SD card:', os.path.basename(f))
+        shutil.copyfile(f, os.path.join(to, os.path.basename(f)))
+
+
 def main():
     args = sys.argv[1:]
     if '-h' in args or '--help' in args:
@@ -468,11 +523,18 @@ def main():
         system, arch = 'macOS', 'arm64' if platform.machine() == 'arm64' else 'x64'
     name = 'HarvestMoonBTN-%s-%s%s' % (system, arch, '-debug' if opt('--debug') else '')
     into = args[args.index('--into') + 1] if '--into' in args else None
+    sd = args[args.index('--sd') + 1] if '--sd' in args else None
+    if sd and not (opt('--3ds') and os.path.isdir(sd)):
+        sys.exit('--sd: needs --3ds, and the SD card\'s folder: ' + sd)
+    if opt('--3ds'):
+        name = '3ds'
+        if lang == 'ja':
+            sys.exit('--3ds: not in Japanese yet')
     out_dir = os.path.abspath(into) if into else os.path.join(ROOT, 'dist', name)   # where package() puts it
 
     behind_main()
     img = translated_image(lang, out_dir) if lang else None
-    disc_path = find_disc(disc_arg, need=opt('--pak') or not extracted() or bool(lang and not img))
+    disc_path = find_disc(disc_arg, need=opt('--pak') or not extracted() or bool((lang or sd) and opt('--3ds')) or bool(lang and not img))
     print('disc image:', disc_path or 'none (the game files from it are in extract/)')
     extract(disc_path)
     extract_dir = None
@@ -481,6 +543,20 @@ def main():
         img = img or make_translated_image(lang, disc_path, out_dir)
         extract_dir = extract_translated(lang, img)
     recompile(opt('--clean'), lang, extract_dir)
+    if opt('--3ds'):
+        os.makedirs(out_dir, exist_ok=True)
+        shutil.copy2(build_3ds(jobs, opt('--clean')), os.path.join(out_dir, 'hmbtn.3dsx'))
+        also, names = '', ['hmbtn.3dsx']
+        if lang:
+            make_disc_patch(resolve_bin(disc_path), img, os.path.join(out_dir, 'texto-%s.dat' % lang))
+            also = ' and texto-%s.dat' % lang
+            names.append('texto-%s.dat' % lang)
+        if sd:
+            copy_to_sd(sd, out_dir, names, resolve_bin(disc_path))
+            print('\nDone: the SD card is ready (%s)' % os.path.join(sd, '3ds', 'hmbtn'))
+            return
+        print('\nDone: %s\nCopy hmbtn.3dsx%s to /3ds/hmbtn/ on the SD card, together with your own .cue and .bin.' % (out_dir, also))
+        return
     exe = native.build(release=not opt('--debug'), linux_cross=opt('--linux'), clean=opt('--clean'), jobs=jobs)
     pak = make_pak(img[:-4] + '.cue' if lang else disc_path) if opt('--pak') else None
     if not opt('--linux') and platform.system() != 'Darwin':   # (PyInstaller builds for the system it runs on)

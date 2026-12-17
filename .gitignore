@@ -25,6 +25,10 @@
 *.pbp
 *.ecm
 *.pak
+*.3dsx
+*.smdh
+texto-*.dat
+/disc-*/
 *.mcd
 *.mcr
 SLUS_*
