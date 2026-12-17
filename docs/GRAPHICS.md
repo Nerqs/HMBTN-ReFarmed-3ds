@@ -2,7 +2,7 @@
 
 What was added on top of the original-accurate renderer, how it works, and what was learned
 about the game along the way. All of it is optional (see the `[video]` settings in the
-[README](../README.md#configuration) or the launcher), and apart from widescreen (with its edge fill) and precise
+[README](../README-ReFarmed.md#configuration) or the launcher), and apart from widescreen (with its edge fill) and precise
 culling none of it changes what the game itself sees: with every other option on, RAM and VRAM stay
 bit-identical to a plain run (checked at several frames of a recorded play session).
 

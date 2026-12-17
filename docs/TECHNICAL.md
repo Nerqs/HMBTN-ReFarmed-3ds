@@ -1,7 +1,7 @@
 # Technical notes
 
 How the port works internally, for people who want to hack on it. The player-facing
-documentation is the [README](../README.md).
+documentation is the [README](../README-ReFarmed.md).
 
 ## Pipeline
 

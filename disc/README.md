@@ -5,5 +5,5 @@ the `.cue` file and its `.bin` file (any file names). Then run `python build.py`
 repository root.
 
 Everything in this folder except this file is ignored by git, so your disc image is never
-committed. See the main [README](../README.md#bring-your-own-copy) for how to make the image
+committed. See the main [README](../README-ReFarmed.md#bring-your-own-copy) for how to make the image
 from your disc.
