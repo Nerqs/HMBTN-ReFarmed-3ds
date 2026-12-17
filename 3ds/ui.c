@@ -149,7 +149,10 @@ static struct {
     u16 id;
     Thing before[8], hand, moved[8], after[8];
 } job;
-enum { IDLE, STOW, TAKE };
+enum { IDLE, STOW, TAKE, SWAP };
+
+/* the game's rule (800D5810): the basket, the animals, what is eaten at once and others are only carried in the hands */
+static bool goes_in_bag(u16 id) { return id && id < 350 && MEM_R32(MEM_R32(0x8006C858u) + id * 40u + 24) >> 31; }
 
 static void press(u32 button) {
     MEM_W32(GAME_HELD, MEM_R32(GAME_HELD) | button);
@@ -216,6 +219,29 @@ static bool trade(int place) {                     /* the tool in hand and the o
 
 #define PLAYER_STATE (PLAYER + 108)
 #define USING 0x20801870u
+#define NOT_NOW (USING | 0x4000014Au)                   /* what keeps the control from minding R1 and R2 (800C9488) */
+
+/* an item of the rucksack for the one in hand.  R2 puts that one away first, which takes a free place;
+ * the game's own window changes the two over in memory, and so does this, with what 800CCF58 does after it. */
+static void swap_items(void) {
+    u32 state = MEM_R32(PLAYER_STATE);
+    Thing hand = get(hand_at[ITEM]);
+    if (state & NOT_NOW) return;
+    job.step = IDLE;
+    if (!goes_in_bag(hand.id)) return;
+    for (u32 i = 0; i < 8; i++) {
+        u32 at = bag_at[ITEM] + i * 6;
+        Thing t = get(at);
+        if (t.id != job.id) continue;
+        put(at, hand);
+        put(hand_at[ITEM], t);
+        u32 kind = MEM_R16(MEM_R32(0x8006C858u) + t.id * 40u) & 0x180;
+        MEM_W32(PLAYER_STATE, (state & 0xE7FFFFFFu) | (kind ? 0x08000000u : 0x10000000u) | 0x8000u);
+        break;
+    }
+    changed++;
+}
+
 static void second_tool(void) {
     if (duo.on) {
         if (x_button.hold) MEM_W32(GAME_HELD, MEM_R32(GAME_HELD) | GAME_SQUARE);        /* charging */
@@ -287,8 +313,9 @@ void __wrap_quick_bag_filter(void) {
     if (!job.step && !old_x) second_tool();
     if (job.step == STOW) {                         /* the item in hand goes into the rucksack first */
         if (!get(hand_at[ITEM]).id) job.step = job.id && arrange() ? TAKE : IDLE;
-        else if (!job.pressed) { press(GAME_R2); job.pressed = 1; }
+        else if (!(MEM_R32(PLAYER_STATE) & NOT_NOW) && clock_now >= job.pressed) { press(GAME_R2); job.pressed = clock_now + 30; }
     }
+    if (job.step == SWAP) swap_items();
     if (job.step != TAKE) return;
     Thing t[8];
     read_bag(job.kind, t);
@@ -313,7 +340,8 @@ static void take(int kind, u16 id) {                /* 0: only put away the item
     job.id = id;
     job.pressed = 0;
     job.until = clock_now + 150;
-    if (get(hand_at[ITEM]).id) job.step = STOW;     /* with an item in hand R1 does nothing and R2 puts it away */
+    if (kind == ITEM && id && get(hand_at[ITEM]).id) job.step = SWAP;
+    else if (get(hand_at[ITEM]).id) job.step = STOW;        /* with an item in hand R1 does nothing and R2 puts it away */
     else if (id && arrange()) job.step = TAKE;
     changed++;
 }
@@ -322,8 +350,14 @@ static void choose(int kind, int place) {           /* -1: put away what is in h
     Thing t = { 0, 0, 0 };
     if (place >= 0) t = now.bag[kind][place];
     if (place >= 0 && !t.id) return;
+    if (now.hand[ITEM].id) {                        /* what the game would not do is not shown either */
+        int used = 0;
+        for (int i = 0; i < now.places; i++) used += now.bag[ITEM][i].id != 0;
+        if (!goes_in_bag(now.hand[ITEM].id)) { say("O que está na mão não vai na mochila"); return; }
+        if ((kind == TOOL || place < 0) && used >= now.places) { say("A mochila está cheia"); return; }
+    }
     if (!paused) {
-        if (now.in_game + 12 < clock_now || duo.on) { say("Agora não dá para trocar"); return; }
+        if (now.in_game + 12 < clock_now || duo.on || job.step) { say("Agora não dá para trocar"); return; }
         take(kind, t.id);
         return;
     }
@@ -633,7 +667,7 @@ static void resume(void) {
     if (backup) return;
     plan.want[TOOL] = now.hand[TOOL].id;
     plan.want[ITEM] = now.hand[ITEM].id;
-    plan.until = clock_now + 400;
+    plan.until = clock_now + 200;
     note[0] = 0;
     asking = NULL;
     paused = false;
@@ -1171,8 +1205,8 @@ static void draw_button(int x, int y, const char *letter, u16 c) {      /* a but
 #define WATER RGB(20, 80, 200)
 static u16 basket_colour(int have) { return have >= BASKET_MOST ? RED : have >= BASKET_MOST - 5 ? RGB(190, 96, 0) : INK; }
 
-static void draw_thing(const Thing *t, int x, int y, bool usable) {
-    draw_slot(x, y, usable);
+static void draw_thing(const Thing *t, int x, int y, int usable) {      /* 2: the thing alone */
+    if (usable < 2) draw_slot(x, y, usable);
     if (!usable || !t->id) return;
     const Known *k = about(t->id);
     if (k->w) {                                     /* (the widest lose the dot that would be on the frame) */
@@ -1243,7 +1277,7 @@ static void page_bag(const Carried *c) {
         int y = PANE_Y(kind);
         draw_window(2, y, 93, H_PANE);
         draw_window(95, y, 223, H_PANE);
-        art_text(8, y + 3, 1, LEFT, INK, 84, kind == TOOL ? "Ferramentas" : "Mochila");
+        art_text(8, y + 3, 1, LEFT, INK, 84, kind == TOOL ? "Ferramentas" : c->hand[ITEM].id ? "Na mão" : "Mochila");
         if (kind == TOOL) {
             draw_thing(&c->hand[TOOL], HAND_X(0), HAND_Y(TOOL), true);
             draw_thing(&x_tool, HAND_X(1), HAND_Y(TOOL), true);
@@ -1253,7 +1287,9 @@ static void page_bag(const Carried *c) {
             draw_use(&x_tool, HAND_X(1) + SLOT / 2, HAND_Y(TOOL) + SLOT + 3, CENTER);
             if (for_x) draw_frame(HAND_X(1) - 2, HAND_Y(TOOL) - 2, SLOT + 4, SLOT + 4, 2, CURSOR);
         } else {
-            draw_thing(&c->hand[ITEM], ITEM_X, HAND_Y(ITEM), true);
+            bool loose = c->hand[ITEM].id && !goes_in_bag(c->hand[ITEM].id);        /* (no place drawn round it) */
+            draw_thing(&c->hand[ITEM], ITEM_X, HAND_Y(ITEM), loose ? 2 : 1);
+            if (loose && c->hand[ITEM].id != BASKET) art_text(48, HAND_Y(ITEM) + SLOT + 3, 1, CENTER, SOFT, 88, "Não se guarda");
             if (c->hand[ITEM].id == BASKET) {
                 char n[12];
                 snprintf(n, sizeof n, "%d/%d", c->basket, BASKET_MOST);
