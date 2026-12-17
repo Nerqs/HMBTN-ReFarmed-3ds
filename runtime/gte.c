@@ -19,7 +19,11 @@
  * Relies on two's complement conversions and arithmetic right shift of negative
  * values (true for every supported compiler).
  */
+#define GTE_NO_INLINE
 #include "gte.h"
+#ifdef __3DS__
+extern int g_pgxp;
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -29,39 +33,10 @@
 /* State                                                                      */
 /* ------------------------------------------------------------------------- */
 
-typedef struct {
-    int16_t m[3][3];                 /* [row][column] */
-} GteMatrix;
+#include "gte_state.h"
 
-typedef struct {
-    /* Control registers (cop2r32-63) */
-    GteMatrix rt;                    /* rotation matrix              (cnt0-4)   */
-    GteMatrix llm;                   /* light source matrix          (cnt8-12)  */
-    GteMatrix lcm;                   /* light color matrix           (cnt16-20) */
-    int32_t   tr[3];                 /* translation vector           (cnt5-7)   */
-    int32_t   bk[3];                 /* background color             (cnt13-15) */
-    int32_t   fc[3];                 /* far color                    (cnt21-23) */
-    int32_t   ofx, ofy;              /* screen offset, 16.16         (cnt24-25) */
-    int32_t   dqb;                   /* depth cueing offset          (cnt28)    */
-    uint32_t  flag;                  /* FLAG, bit 31 kept up to date (cnt31)    */
-    uint16_t  h;                     /* projection distance, unsigned (cnt26)   */
-    int16_t   dqa;                   /* depth cueing coefficient     (cnt27)    */
-    int16_t   zsf3, zsf4;            /* average Z scale factors      (cnt29-30) */
-
-    /* Data registers (cop2r0-31) */
-    int32_t   mac[4];                /* MAC0..MAC3                   (r24-27)   */
-    uint32_t  res1;                  /* prohibited, plain storage    (r23)      */
-    uint32_t  lzcs;                  /* leading bit count source     (r30)      */
-    int16_t   v[3][3];               /* V0..V2 as (x, y, z)          (r0-5)     */
-    int16_t   ir[4];                 /* IR0..IR3                     (r8-11)    */
-    int16_t   sxy[3][2];             /* SXY0 (oldest)..SXY2, (x, y)  (r12-14)   */
-    uint16_t  sz[4];                 /* SZ0 (oldest)..SZ3            (r16-19)   */
-    uint16_t  otz;                   /* average Z                    (r7)       */
-    uint8_t   rgbc[4];               /* R, G, B, CODE                (r6)       */
-    uint8_t   rgb[3][4];             /* RGB0 (oldest)..RGB2          (r20-22)   */
-} GteState;
-
-static GteState g;
+GteState gte_state;
+#define g gte_state
 
 /* ------------------------------------------------------------------------- */
 /* FLAG bits                                                                  */
@@ -276,6 +251,9 @@ static void push_sxy(int16_t x, int16_t y)
  * RT^-1 (column 2 x column 0), so scaling in the matrix doesn't matter. Display only. */
 float gte_ground_scale(float sx, float sy)
 {
+#ifdef __3DS__
+    return 1.0f;                        /* (no depth scaling there) */
+#endif
     const int16_t (*m)[3] = g.rt.m;
     const double nx = (double)m[1][2] * m[2][0] - (double)m[2][2] * m[1][0];
     const double ny = (double)m[2][2] * m[0][0] - (double)m[0][2] * m[2][0];
@@ -290,6 +268,16 @@ float gte_ground_scale(float sx, float sy)
 int gte_sxy_precise(int reg, float *x, float *y, float *w)
 {
     int i = reg == 15 ? 2 : reg - 12;
+#ifdef __3DS__      /* w = 0: the whole position, for the wide picture's anchors */
+    if (i < 0 || i > 2)
+        return 0;
+    if (!pg[i].ok) {
+        *x = g.sxy[i][0];
+        *y = g.sxy[i][1];
+        *w = 0.0f;
+        return 1;
+    }
+#endif
     if (i < 0 || i > 2 || !pg[i].ok)
         return 0;
     *x = pg[i].x;
@@ -305,6 +293,10 @@ int gte_sxy_precise(int reg, float *x, float *y, float *w)
 /* acc + M[r]*V for one row, checking/wrapping after each of the three additions. */
 static int64_t mat_row(int i, int64_t acc, const int16_t row[3], const int16_t vec[3])
 {
+    /* Three products add at most 3 * 2^30: far from the 44-bit limit nothing can overflow, so the
+     * checks and the wrap do nothing. */
+    if (acc < (INT64_C(1) << 42) && acc > -(INT64_C(1) << 42))
+        return acc + (int64_t)((int32_t)row[0] * vec[0]) + (int32_t)row[1] * vec[1] + (int32_t)row[2] * vec[2];
     acc = mac44(i, acc + (int32_t)row[0] * vec[0]);
     acc = mac44(i, acc + (int32_t)row[1] * vec[1]);
     acc = mac44(i, acc + (int32_t)row[2] * vec[2]);
@@ -363,12 +355,16 @@ static const uint8_t unr_table[0x101] = {
 
 static int count_leading_zeros16(uint16_t x)
 {
+#if defined(__GNUC__)
+    return x ? __builtin_clz(x) - 16 : 16;
+#else
     int n = 0;
     while (n < 16 && !(x & 0x8000u)) {
         x = (uint16_t)(x << 1);
         n++;
     }
     return n;
+#endif
 }
 
 /* (H*20000h/SZ3+1)/2 as computed by the hardware, 0..1FFFFh. */
@@ -392,6 +388,30 @@ static uint32_t unr_divide(uint16_t h, uint16_t sz3)
 /* ------------------------------------------------------------------------- */
 /* Coordinate commands                                                        */
 /* ------------------------------------------------------------------------- */
+
+/* x * 4 / 5, rounded towards 0, |x| < 2^32 */
+static inline int64_t four_fifths(int64_t x)
+{
+    const uint32_t a = (uint32_t)(x < 0 ? -x : x);
+    const uint32_t q = a / 5, rest = a - q * 5;
+    const uint32_t v = q * 4 + (rest ? rest - 1 : 0);
+    return x < 0 ? -(int64_t)v : (int64_t)v;
+}
+
+/* The sign of the triangle's area from its precise corners: -1, 0, 1. */
+static inline int precise_sign(void)
+{
+#ifdef __3DS__      /* single precision, where that leaves no doubt */
+    const float f = (pg[1].x - pg[0].x) * (pg[2].y - pg[0].y) - (pg[2].x - pg[0].x) * (pg[1].y - pg[0].y);
+    if (f > 8.0f)
+        return 1;
+    if (f < -8.0f)
+        return -1;
+#endif
+    const double a = (double)pg[0].x * pg[1].y + (double)pg[1].x * pg[2].y + (double)pg[2].x * pg[0].y
+                   - (double)pg[0].x * pg[2].y - (double)pg[1].x * pg[0].y - (double)pg[2].x * pg[1].y;
+    return a > 0.0 ? 1 : a < 0.0 ? -1 : 0;
+}
 
 /* One RTPS step on vector vec; depth cueing (MAC0/IR0) only when depth_cue is set. */
 static void rtp_vertex(const int16_t vec[3], int shift, int lm, int depth_cue)
@@ -420,13 +440,31 @@ static void rtp_vertex(const int16_t vec[3], int shift, int lm, int depth_cue)
 
     const int64_t q = unr_divide(g.h, g.sz[3]);
     int64_t ix = (int64_t)g.ir[1] * q;
-    if (ws_num != ws_den)
+    if (ws_num == 4 && ws_den == 5)     /* (5:3 pictures) the same without a 64-bit division: |ix| < 2^32 */
+        ix = four_fifths(ix);
+    else if (ws_num != ws_den)
         ix = ix * ws_num / ws_den;
     const int64_t sx = mac0_check((int64_t)g.ofx + ix);
     const int64_t sy = mac0_check((int64_t)g.ofy + (int64_t)g.ir[2] * q);
     push_sxy(sat_screen(sx >> 16, FLAG_SX), sat_screen(sy >> 16, FLAG_SY));
     rtp_count++;
 
+#ifdef __3DS__      /* the same in single precision, from the terms with 8 bits below the point */
+    if (g_pgxp && shift == 12 && acc[2] > 0 && acc[2] < (INT64_C(1) << 34) && llabs(acc[0]) < (INT64_C(1) << 34) && llabs(acc[1]) < (INT64_C(1) << 34)) {
+        const float z = (float)(int32_t)(acc[2] >> 4) * (1.0f / 256.0f);
+        if ((float)g.h < 2.0f * z) {
+            const float k = (float)g.h / (z * 256.0f);
+            const float px = (float)g.ofx * (1.0f / 65536.0f) + (float)(int32_t)(acc[0] >> 4) * k * (float)ws_num / (float)ws_den;
+            const float py = (float)g.ofy * (1.0f / 65536.0f) + (float)(int32_t)(acc[1] >> 4) * k;
+            if (fabsf(px - (float)g.sxy[2][0]) < 2.0f && fabsf(py - (float)g.sxy[2][1]) < 2.0f) {
+                pg[2].x = px;
+                pg[2].y = py;
+                pg[2].w = z;
+                pg[2].ok = 1;
+            }
+        }
+    }
+#else
     /* PGXP: the same projection in floating point, kept when it agrees with the result */
     {
         const double z = (double)acc[2] / 4096.0;
@@ -441,6 +479,7 @@ static void rtp_vertex(const int16_t vec[3], int shift, int lm, int depth_cue)
             }
         }
     }
+#endif
 
     if (depth_cue) {
         const int64_t dq = mac0_check((int64_t)g.dqb + (int64_t)g.dqa * q);
@@ -463,19 +502,18 @@ static void cmd_rtpt(int shift, int lm)
 
 static void cmd_nclip(void)
 {
-    const int64_t sx0 = g.sxy[0][0], sy0 = g.sxy[0][1];
-    const int64_t sx1 = g.sxy[1][0], sy1 = g.sxy[1][1];
-    const int64_t sx2 = g.sxy[2][0], sy2 = g.sxy[2][1];
-    const int64_t v = sx0 * sy1 + sx1 * sy2 + sx2 * sy0 - sx0 * sy2 - sx1 * sy0 - sx2 * sy1;
+    const int32_t sx0 = g.sxy[0][0], sy0 = g.sxy[0][1];
+    const int32_t sx1 = g.sxy[1][0], sy1 = g.sxy[1][1];
+    const int32_t sx2 = g.sxy[2][0], sy2 = g.sxy[2][1];
+    const int64_t v = (int64_t)sx0 * (sy1 - sy2) + (int64_t)sx1 * (sy2 - sy0) + (int64_t)sx2 * (sy0 - sy1);
     g.mac[0] = (int32_t)mac0_check(v);
     /* Precise culling: the game drops faces whose whole-pixel area is 0 or reversed. Thin faces
      * seen nearly edge-on (table legs, lamp bases) lose a side and leave a hole once the corners
      * are precise; take the sign from the precise corners when it differs (MAC0 = -1, 0 or 1). */
     if (precise_cull && pg[0].ok && pg[1].ok && pg[2].ok) {
-        const double a = (double)pg[0].x * pg[1].y + (double)pg[1].x * pg[2].y + (double)pg[2].x * pg[0].y
-                       - (double)pg[0].x * pg[2].y - (double)pg[1].x * pg[0].y - (double)pg[2].x * pg[1].y;
-        if ((a > 0.0) != (v > 0) || (a < 0.0) != (v < 0))
-            g.mac[0] = a > 0.0 ? 1 : a < 0.0 ? -1 : 0;
+        const int a = precise_sign();
+        if ((a > 0) != (v > 0) || (a < 0) != (v < 0))
+            g.mac[0] = a;
     }
 }
 

@@ -220,20 +220,25 @@ typedef struct { int32_t r[9], t[3], h, left, right, top, bottom; } View;   /* b
 
 /* the depth of the box (x0..x1, y0..y1, z0..z1) if it can be in the picture, else -1 */
 static int in_view(const View *v, int x0, int x1, int y0, int y1, int z0, int z1) {
+    /* trunc(a / b) >= lim and <= lim, without the division (b > 0): a against a multiple of b */
+    const int left = v->left - MARGIN, right = v->right + MARGIN, top = v->top - MARGIN, bottom = v->bottom + MARGIN;
+#define AT_LEAST(a, b, lim) ((lim) > 0 ? (a) >= (int64_t)(lim) * (b) : (a) > (int64_t)((lim) - 1) * (b))
+#define AT_MOST(a, b, lim) ((lim) < 0 ? (a) <= (int64_t)(lim) * (b) : (a) < (int64_t)((lim) + 1) * (b))
+    const int64_t xs[2][3] = {{(int64_t)v->r[0] * x0, (int64_t)v->r[3] * x0, (int64_t)v->r[6] * x0}, {(int64_t)v->r[0] * x1, (int64_t)v->r[3] * x1, (int64_t)v->r[6] * x1}};
+    const int64_t ys[2][3] = {{(int64_t)v->r[1] * y0, (int64_t)v->r[4] * y0, (int64_t)v->r[7] * y0}, {(int64_t)v->r[1] * y1, (int64_t)v->r[4] * y1, (int64_t)v->r[7] * y1}};
+    const int64_t zs[2][3] = {{(int64_t)v->r[2] * z0, (int64_t)v->r[5] * z0, (int64_t)v->r[8] * z0}, {(int64_t)v->r[2] * z1, (int64_t)v->r[5] * z1, (int64_t)v->r[8] * z1}};
     int out_l = 1, out_r = 1, out_u = 1, out_d = 1, depth = 0x7FFFFFFF, front = 0, behind = 0;
     for (int k = 0; k < 8; k++) {
-        int64_t x = k & 1 ? x1 : x0, z = k & 2 ? z1 : z0, y = k & 4 ? y1 : y0;
-        int64_t vx = v->t[0] + ((v->r[0] * x + v->r[1] * y + v->r[2] * z) >> 12);
-        int64_t vy = v->t[1] + ((v->r[3] * x + v->r[4] * y + v->r[5] * z) >> 12);
-        int64_t vz = v->t[2] + ((v->r[6] * x + v->r[7] * y + v->r[8] * z) >> 12);
+        const int64_t *x = xs[k & 1], *z = zs[k >> 1 & 1], *y = ys[k >> 2];
+        int64_t vz = v->t[2] + ((x[2] + y[2] + z[2]) >> 12);
         if (vz < 64) { behind = 1; continue; }            /* near or behind: the sides can't rule it out */
         front = 1;
         if (vz < depth) depth = (int)vz;
-        int64_t sx = vx * v->h / vz, sy = vy * v->h / vz;
-        if (sx >= v->left - MARGIN) out_l = 0;
-        if (sx <= v->right + MARGIN) out_r = 0;
-        if (sy >= v->top - MARGIN) out_u = 0;
-        if (sy <= v->bottom + MARGIN) out_d = 0;
+        int64_t sx = (v->t[0] + ((x[0] + y[0] + z[0]) >> 12)) * v->h, sy = (v->t[1] + ((x[1] + y[1] + z[1]) >> 12)) * v->h;
+        if (out_l && AT_LEAST(sx, vz, left)) out_l = 0;
+        if (out_r && AT_MOST(sx, vz, right)) out_r = 0;
+        if (out_u && AT_LEAST(sy, vz, top)) out_u = 0;
+        if (out_d && AT_MOST(sy, vz, bottom)) out_d = 0;
     }
     if (!front || (!behind && (out_l || out_r || out_u || out_d))) return -1;
     return depth;
@@ -713,24 +718,43 @@ static void ext_draw(CPU *c, const Ext *e, const View *v, uint32_t table) {
 #define PARTS_LEAVE 8000u         /* the primitive buffer's room left for the extension */
 
 static struct { int c[3], h[3]; } part_box[4096];       /* each part's box: middle and half sizes (h < 0: no polygons) */
+/* each polygon's box, in the order of the parts, so that a frame need not go through the model again */
+typedef struct { int16_t lo[3], hi[3]; uint32_t off; } PartPoly;
+#define MAX_PART_POLYS 16384
+static PartPoly *part_poly;
+static int part_first[4096], part_count[4096];          /* (count -1: no room, or too large: from the model) */
 static uint32_t part_hash;
 static int part_n = -1;
 
 static void part_boxes(uint32_t table, int n) {
+    int used = 0;
+    if (!part_poly) part_poly = malloc(MAX_PART_POLYS * sizeof *part_poly);
     for (int i = 0; i < n; i++) {
+        part_first[i] = used;
+        part_count[i] = part_poly ? 0 : -1;
         uint32_t obj = table + 28u * (uint32_t)i, verts = table + MEM_R32(obj), off = MEM_R32(obj + 16);
         int32_t np = (int32_t)MEM_R32(obj + 20), lo[3] = {99999, 99999, 99999}, hi[3] = {-99999, -99999, -99999};
         for (int j = 0; j < np; j++) {
-            int vo[4], size = packet(MEM_R32(table + off), vo);
+            int vo[4], size = packet(MEM_R32(table + off), vo), l[3] = {99999, 99999, 99999}, h[3] = {-99999, -99999, -99999};
             if (!size) break;
             for (int k = 0; k < 4 && vo[k] >= 0; k++) {
                 uint32_t v = verts + 8u * MEM_R16(table + off + (uint32_t)vo[k]);
                 for (int a = 0; a < 3; a++) {
                     int p = (int16_t)MEM_R16(v + 2u * (uint32_t)a);
-                    if (p < lo[a]) lo[a] = p;
-                    if (p > hi[a]) hi[a] = p;
+                    if (p < l[a]) l[a] = p;
+                    if (p > h[a]) h[a] = p;
                 }
             }
+            for (int a = 0; a < 3; a++) {
+                if (l[a] < lo[a]) lo[a] = l[a];
+                if (h[a] > hi[a]) hi[a] = h[a];
+            }
+            if (part_count[i] >= 0 && used < MAX_PART_POLYS) {
+                PartPoly *q = &part_poly[used++];
+                for (int a = 0; a < 3; a++) { q->lo[a] = (int16_t)l[a]; q->hi[a] = (int16_t)h[a]; }
+                q->off = off;
+                part_count[i]++;
+            } else { if (part_count[i] > 0) used -= part_count[i]; part_count[i] = -1; }
             off += (uint32_t)size;
         }
         for (int a = 0; a < 3; a++) {
@@ -815,19 +839,33 @@ static void wide_parts(CPU *c) {
         if (c->r[2]) continue;
         uint32_t from = table + 28u * (uint32_t)i, verts = table + MEM_R32(from), poff = MEM_R32(from + 16);
         int32_t np = (int32_t)MEM_R32(from + 20), did = 0;
+        const PartPoly *known = part_count[i] >= 0 ? part_poly + part_first[i] : NULL;
+        if (known) {                                           /* the whole part first, with a few dots to spare for the rounding */
+            View wide = view;
+            wide.left -= 16; wide.right += 16; wide.top -= 16; wide.bottom += 16;
+            np = part_count[i];
+            const int *pc = part_box[i].c, *ph = part_box[i].h;
+            if (in_view(&wide, pc[0] - ph[0] - 1, pc[0] + ph[0] + 1, pc[1] - ph[1] - 1, pc[1] + ph[1] + 1, pc[2] - ph[2] - 1, pc[2] + ph[2] + 1) < 0) continue;
+        }
         for (int j = 0; j < np; j++) {                         /* only the polygons that can be in view */
-            int vo[4], size = packet(MEM_R32(table + poff), vo), lo3[3] = {99999, 99999, 99999}, hi3[3] = {-99999, -99999, -99999};
-            if (!size) break;
-            for (int k = 0; k < 4 && vo[k] >= 0; k++) {
-                uint32_t v = verts + 8u * MEM_R16(table + poff + (uint32_t)vo[k]);
-                for (int a = 0; a < 3; a++) {
-                    int pv = (int16_t)MEM_R16(v + 2u * (uint32_t)a);
-                    if (pv < lo3[a]) lo3[a] = pv;
-                    if (pv > hi3[a]) hi3[a] = pv;
-                }
-            }
+            int lo3[3] = {99999, 99999, 99999}, hi3[3] = {-99999, -99999, -99999};
             uint32_t this_off = poff;
-            poff += (uint32_t)size;
+            if (known) {
+                for (int a = 0; a < 3; a++) { lo3[a] = known[j].lo[a]; hi3[a] = known[j].hi[a]; }
+                this_off = known[j].off;
+            } else {
+                int vo[4], size = packet(MEM_R32(table + poff), vo);
+                if (!size) break;
+                for (int k = 0; k < 4 && vo[k] >= 0; k++) {
+                    uint32_t v = verts + 8u * MEM_R16(table + poff + (uint32_t)vo[k]);
+                    for (int a = 0; a < 3; a++) {
+                        int pv = (int16_t)MEM_R16(v + 2u * (uint32_t)a);
+                        if (pv < lo3[a]) lo3[a] = pv;
+                        if (pv > hi3[a]) hi3[a] = pv;
+                    }
+                }
+                poff += (uint32_t)size;
+            }
             if (in_view(&view, lo3[0], hi3[0], lo3[1], hi3[1], lo3[2], hi3[2]) < 0) continue;
             if (MEM_R32(set + 280) + 64u > limit) { cut++; continue; }
             for (int k = 0; k < 7; k++) MEM_W32(obj + 4u * k, MEM_R32(from + 4u * k));
