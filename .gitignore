@@ -26,6 +26,7 @@
 *.ecm
 *.pak
 *.3dsx
+*.cia
 *.smdh
 texto-*.dat
 /disc-*/

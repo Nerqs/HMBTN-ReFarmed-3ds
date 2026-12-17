@@ -6,7 +6,7 @@
   3. compiles the runtime + the generated code into a native program      -> build/
   4. puts a ready-to-play folder together                                  -> dist/
 
-usage: python build.py [--disc PATH] [--lang pt|id|de|es|ja] [--pak] [--zip] [--into DIR] [--linux] [--3ds [--sd DIR]] [--debug] [--jobs N] [--clean]
+usage: python build.py [--disc PATH] [--lang pt|id|de|es|ja] [--pak] [--zip] [--into DIR] [--linux] [--3ds [--cia] [--sd DIR]] [--debug] [--jobs N] [--clean]
 
   --disc PATH  your disc image (.cue or .bin); default: the first .cue (or .bin) in disc/
   --lang pt    the game's text in Brazilian Portuguese: downloads a fan translation's patch, applies it to
@@ -28,6 +28,8 @@ usage: python build.py [--disc PATH] [--lang pt|id|de|es|ja] [--pak] [--zip] [--
   --linux      on Windows: cross-build the Linux version (run "python tools/fetch_deps.py --linux")
   --3ds        the Nintendo 3DS version (needs devkitPro with the 3ds-dev packages) -> dist/3ds/; with --lang
                pt the game's text is in Portuguese: texto-pt.dat, beside it, has what that changes on the disc
+  --cia        with --3ds: also hmbtn.cia, to install the game on the HOME menu (downloads makerom and
+               bannertool into deps/). It has the game's code in it: only for yourself, never to share
   --sd DIR     with --3ds: also copy the game and your disc image to 3ds/hmbtn/ on the SD card at DIR
   --debug      unoptimised build with a console window, for development
   --clean      rebuild everything from scratch
@@ -452,11 +454,67 @@ def build_launcher():
         print('WARNING: the launcher exe could not be built:\n' + (r.stdout + r.stderr)[-1500:])
 
 
+# --cia: what makes the installer, checked against these SHA-256
+CIA_TOOLS = {
+    'Windows': {
+        'makerom': ('https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-win_x86_64.zip',
+                    '88df4455e60556374e202d507f54ee03fac7493ec9554ab853157524b6d69db0'),
+        'bannertool': ('https://github.com/carstene1ns/3ds-bannertool/releases/download/1.2.3/bannertool-1.2.3-windows.zip',
+                       'd0f277bd875e2ad411844378155d27afe124780fcccbd81d9a594e886e2dd3c4')},
+    'Linux': {
+        'makerom': ('https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip',
+                    '287b809dec064e0ad597e3d272c49ecb7eed41693d5ee6fef9d8a8aa24c2497e'),
+        'bannertool': ('https://github.com/carstene1ns/3ds-bannertool/releases/download/1.2.3/bannertool-1.2.3-linux.tar.gz',
+                       '748519d200519db18e9fd00c332ac32f5411e41230258291e89953a76c1f7155')},
+}
+
+
+def cia_tool(name):
+    """the path of makerom or bannertool, downloaded the first time"""
+    if platform.system() not in CIA_TOOLS:
+        sys.exit('--cia: only on Windows and Linux')
+    url, sha256 = CIA_TOOLS[platform.system()][name]
+    d = os.path.join(ROOT, 'deps', '%s-%s' % (name, sha256[:8]))
+    if not os.path.isdir(d):
+        import fetch_deps
+        print('downloading', url)
+        os.makedirs(os.path.dirname(d), exist_ok=True)
+        archive = d + url[url.rindex('.'):]
+        fetch_deps.download(url, archive)
+        if fetch_deps.sha256(archive) != sha256:
+            sys.exit('%s: the download is not the file expected' % name)
+        fetch_deps.safe_extract(archive, d)
+        os.remove(archive)
+    for at, _, names in os.walk(d):
+        for n in names:
+            if n in (name, name + '.exe'):
+                path = os.path.join(at, n)
+                os.chmod(path, 0o755)
+                return path
+    sys.exit('%s not found in %s' % (name, d))
+
+
+def make_cia(path):
+    """the program build_3ds() made, as a title to install"""
+    b = os.path.join(ROOT, 'build', '3ds')
+    art = os.path.join(b, 'art')
+    for cmd in ([cia_tool('bannertool'), 'makebanner', '-i', os.path.join(art, 'banner.png'),
+                 '-a', os.path.join(art, 'banner.wav'), '-o', os.path.join(b, 'hmbtn.bnr')],
+                [cia_tool('makerom'), '-f', 'cia', '-target', 't', '-exefslogo', '-o', path,
+                 '-rsf', os.path.join(ROOT, '3ds', 'hmbtn.rsf'), '-elf', os.path.join(b, 'hmbtn.elf'),
+                 '-icon', os.path.join(b, 'hmbtn.smdh'), '-banner', os.path.join(b, 'hmbtn.bnr')]):
+        if subprocess.call(cmd):
+            sys.exit('THE INSTALLER (.cia) COULD NOT BE MADE')
+
+
 def build_3ds(jobs, clean):
     """compile with devkitARM; returns the path of the .3dsx"""
     cmd = 'make -C 3ds -j%d' % (jobs or os.cpu_count() or 4)
     if clean:
-        cmd = 'make -C 3ds clean && ' + cmd
+        shutil.rmtree(os.path.join(ROOT, 'build', '3ds'), ignore_errors=True)
+    if subprocess.call([sys.executable, os.path.join(ROOT, '3ds', 'make_art.py'), os.path.join(ROOT, 'extract'),
+                        os.path.join(ROOT, 'build', '3ds', 'art')]):
+        sys.exit('3DS BUILD FAILED')
     shell = ['sh', '-c', cmd]
     if platform.system() == 'Windows':
         bash = r'C:\devkitPro\msys2\usr\bin\bash.exe'
@@ -526,6 +584,8 @@ def main():
     sd = args[args.index('--sd') + 1] if '--sd' in args else None
     if sd and not (opt('--3ds') and os.path.isdir(sd)):
         sys.exit('--sd: needs --3ds, and the SD card\'s folder: ' + sd)
+    if opt('--cia') and not opt('--3ds'):
+        sys.exit('--cia: needs --3ds')
     if opt('--3ds'):
         name = '3ds'
         if lang == 'ja':
@@ -551,11 +611,19 @@ def main():
             make_disc_patch(resolve_bin(disc_path), img, os.path.join(out_dir, 'texto-%s.dat' % lang))
             also = ' and texto-%s.dat' % lang
             names.append('texto-%s.dat' % lang)
+        if opt('--cia'):
+            make_cia(os.path.join(out_dir, 'hmbtn.cia'))
         if sd:
             copy_to_sd(sd, out_dir, names, resolve_bin(disc_path))
+            if opt('--cia'):
+                os.makedirs(os.path.join(sd, 'cias'), exist_ok=True)
+                shutil.copyfile(os.path.join(out_dir, 'hmbtn.cia'), os.path.join(sd, 'cias', 'hmbtn.cia'))
             print('\nDone: the SD card is ready (%s)' % os.path.join(sd, '3ds', 'hmbtn'))
             return
         print('\nDone: %s\nCopy hmbtn.3dsx%s to /3ds/hmbtn/ on the SD card, together with your own .cue and .bin.' % (out_dir, also))
+        if opt('--cia'):
+            print('To have the game on the HOME menu, install hmbtn.cia with FBI; it reads the same folder, where the\n'
+                  'disc%s must stay.' % also)
         return
     exe = native.build(release=not opt('--debug'), linux_cross=opt('--linux'), clean=opt('--clean'), jobs=jobs)
     pak = make_pak(img[:-4] + '.cue' if lang else disc_path) if opt('--pak') else None

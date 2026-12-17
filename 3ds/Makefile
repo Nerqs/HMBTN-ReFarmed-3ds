@@ -13,7 +13,8 @@ OUT    := $(B)/hmbtn
 APP_TITLE       := Harvest Moon BTN
 APP_DESCRIPTION := Port nativo - use a sua copia do jogo
 APP_AUTHOR      := HMBTN-ReFarmed-3ds
-APP_ICON        := $(CTRULIB)/default_icon.png
+# the cow, from the player's disc (make_art.py, run by build.py)
+APP_ICON        := $(or $(wildcard $(B)/art/icon.png),$(CTRULIB)/default_icon.png)
 
 ARCH   := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS := -std=gnu11 -O2 -g -fno-strict-aliasing -fwrapv -mword-relocations -ffunction-sections $(ARCH) \

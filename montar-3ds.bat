@@ -16,7 +16,16 @@ set OPCAO=1
 set /p OPCAO="Escolha 1 ou 2 [1]: "
 set LINGUA=--lang pt
 if "%OPCAO%"=="2" set LINGUA=
-%PY% build.py --3ds %LINGUA% %*
+echo.
+echo Fazer tambem o instalador, hmbtn.cia, para o jogo aparecer no menu HOME?
+echo (baixa as ferramentas makerom e bannertool, cerca de 1,3 MB)
+echo   1 - Sim
+echo   2 - Nao
+set OPCAO=1
+set /p OPCAO="Escolha 1 ou 2 [1]: "
+set CIA=--cia
+if "%OPCAO%"=="2" set CIA=
+%PY% build.py --3ds %LINGUA% %CIA% %*
 if errorlevel 1 (
     echo.
     echo A montagem parou com erro. Veja a mensagem acima.

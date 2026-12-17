@@ -580,7 +580,7 @@ static void load_exe(void) {
 int main(int argc, char **argv) {
     int verify_data = 0;
     int card_bank = 0;   /* 1-4 from --card, 0 = the one last used */
-    find_exe_dir(argv[0]);
+    find_exe_dir(argc > 0 ? argv[0] : "");    /* (a title of the 3DS's HOME menu gets none) */
     g_cfg.scale = 3;
     g_cfg.aspect_4_3 = 1;
     g_cfg.vsync = 1;
