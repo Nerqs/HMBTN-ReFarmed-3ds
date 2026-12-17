@@ -92,6 +92,27 @@ python build.py --3ds --lang pt --sd E:\
 Depois abra o **Homebrew Launcher** e escolha *Harvest Moon BTN*. Os saves ficam em
 `/3ds/hmbtn/saves/`: ao atualizar, troque só o `hmbtn.3dsx` e o `texto-pt.dat`.
 
+### Instalar no menu HOME (opcional)
+
+A montagem também faz um instalador, para o jogo aparecer no menu HOME com ícone próprio. Escolha "Sim"
+no `montar-3ds.bat`, ou acrescente `--cia`:
+
+```
+python build.py --3ds --cia --lang pt
+```
+
+Na primeira vez ela baixa o [makerom](https://github.com/3DSGuy/Project_CTR) e o
+[bannertool](https://github.com/carstene1ns/3ds-bannertool) para `deps/`. Depois:
+
+1. Copie `dist/3ds/hmbtn.cia` para a pasta `/cias/` do cartão SD.
+2. No console, abra o **FBI**, entre em *SD* > *cias* > `hmbtn.cia` e escolha *Install CIA*.
+
+A pasta `/3ds/hmbtn/` continua necessária: o jogo instalado lê dali o disco, o `texto-pt.dat`, os saves
+e as opções. O `hmbtn.3dsx` continua funcionando pelo Homebrew Launcher, com os mesmos saves. Para
+atualizar, instale o novo `.cia` por cima.
+
+O ícone (a vaquinha) e o banner são tirados do seu disco na hora da montagem; não estão no repositório.
+
 ## Controles
 
 | Console | No jogo (PlayStation) |
@@ -121,7 +142,7 @@ Os textos da tela de baixo (menus e opções) estão só em português por enqua
 Projeto de fãs, sem ligação com Natsume, Marvelous, Victor Interactive, Sony ou Nintendo. As marcas e o
 jogo são dos seus donos. É preciso ter a sua própria cópia.
 
-**Não compartilhe o que você montar.** O `hmbtn.3dsx` contém o código do jogo traduzido, e o
+**Não compartilhe o que você montar.** O `hmbtn.3dsx` e o `hmbtn.cia` contêm o código do jogo traduzido, e o
 `texto-pt.dat` e a imagem do disco contêm dados do jogo. Compartilhe só o endereço deste repositório.
 
 ## Créditos
@@ -156,5 +177,5 @@ python build.py --3ds
 ```
 
 Copy `dist/3ds/hmbtn.3dsx` and your `.cue` and `.bin` to `/3ds/hmbtn/` on the SD card (or add
-`--sd E:\` to have them copied). Sound needs `/3ds/dspfirm.cdc`. The bottom screen's menus are in
+`--sd E:\` to have them copied). Add `--cia` for `hmbtn.cia`, which FBI installs on the HOME menu. Sound needs `/3ds/dspfirm.cdc`. The bottom screen's menus are in
 Portuguese only for now. Please don't share what you build: it contains the game's code.
