@@ -1,0 +1,33 @@
+; position (x, y), depth 0 to -1, w (perspective); colour 0..255, texture coordinate;
+; move: x, y whole dots further, z 1 = a point of the world, which the in-between camera moves
+; camera: what that camera adds to (x w, y w, w); all 0 when a picture is drawn as it is
+.fvec projection[4], camera[3]
+.constf consts(0.0, 1.0, 0.00392156862745, 0.0)
+.out outpos position
+.out outclr color
+.out outtc0 texcoord0
+.alias inpos v0
+.alias inclr v1
+.alias intex v2
+.alias inmove v3
+.proc main
+    mul r0.xy, inpos.xy, inpos.ww
+    mov r0.z, inpos.w
+    mov r0.w, consts.y
+    dp4 r2.x, camera[0], r0
+    dp4 r2.y, camera[1], r0
+    dp4 r2.z, camera[2], r0
+    mul r2.xyz, inmove.zzz, r2.xyz
+    add r2.xyz, r0.xyz, r2.xyz
+    mul r3.xy, inmove.xy, r2.zz
+    add r4.xy, r2.xy, r3.xy
+    mov r4.z, consts.x
+    mov r4.w, r2.z
+    dp4 outpos.x, projection[0], r4
+    dp4 outpos.y, projection[1], r4
+    mul outpos.z, inpos.z, r2.z
+    mov outpos.w, r2.z
+    mul outclr, consts.zzzz, inclr
+    mov outtc0, intex
+    end
+.end

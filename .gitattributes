@@ -9,3 +9,6 @@
 dist-template/*.txt text eol=crlf
 dist-template/*.ini text eol=crlf
 *.png binary
+*.bat text eol=crlf
+Makefile text eol=lf
+*.pica text eol=lf

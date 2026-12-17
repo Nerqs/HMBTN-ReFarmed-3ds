@@ -1,0 +1,65 @@
+# Nintendo 3DS build (devkitARM + libctru).  Normally run through:  python build.py --3ds
+# generated/ must exist: it is created from your own disc and is never part of the repository.
+ifeq ($(strip $(DEVKITARM)),)
+$(error DEVKITARM is not set - use the devkitPro shell)
+endif
+TOPDIR ?= $(CURDIR)
+include $(DEVKITARM)/3ds_rules
+
+ROOT   := ..
+B      ?= $(ROOT)/build/3ds
+OUT    := $(B)/hmbtn
+
+APP_TITLE       := Harvest Moon BTN
+APP_DESCRIPTION := Port nativo - use a sua copia do jogo
+APP_AUTHOR      := HMBTN-ReFarmed-3ds
+APP_ICON        := $(CTRULIB)/default_icon.png
+
+ARCH   := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
+CFLAGS := -std=gnu11 -O2 -g -fno-strict-aliasing -fwrapv -mword-relocations -ffunction-sections $(ARCH) \
+          $(EXTRA) -D__3DS__ -I. -I$(ROOT)/runtime -I$(ROOT)/generated -I$(CTRULIB)/include -I$(B)/obj
+WRAPPED := dma_write spu_catch_up spu_run spu_write16 spu_read16 spu_dma_write spu_dma_read cdrom_audio_sample cdrom_read_event gpu_write_gp0 gpu_write_gp1 gpu_dma_write gpu_dma_read \
+           gpu_read_data gpu_read_status gpu_vblank quick_bag_filter cheats_tick
+ifneq ($(findstring GPU_PROFILE,$(EXTRA)),)
+WRAPPED += gte_command mem_read32_slow
+endif
+WRAPPED += birthday_text_loaded
+WRAP   := $(foreach f,$(WRAPPED),-Wl,--wrap=$(f))
+
+GEN    := $(wildcard $(ROOT)/generated/*.c)
+# replaced here: the window, the renderer (its extras are for upscaled pictures), threads, online co-op
+SKIP   := platform_sdl.c gpu.c gpu_% workers.c netplay.c texpack.c machine.c p2view.c
+RT     := $(addprefix $(ROOT)/runtime/,$(filter-out $(SKIP),$(notdir $(wildcard $(ROOT)/runtime/*.c)))) $(wildcard *.c)
+OBJS   := $(patsubst %.c,$(B)/obj/%.o,$(notdir $(GEN) $(RT))) $(B)/obj/vshader.shbin.o
+VPATH  := $(ROOT)/generated:$(ROOT)/runtime:.
+
+.PHONY: all clean
+all: $(OUT).3dsx
+
+$(OUT).3dsx: $(OUT).elf $(OUT).smdh
+	@3dsxtool $< $@ --smdh=$(OUT).smdh
+	@echo built $@
+$(OUT).smdh: $(APP_ICON) Makefile
+	@smdhtool --create "$(APP_TITLE)" "$(APP_DESCRIPTION)" "$(APP_AUTHOR)" $(APP_ICON) $@
+$(OUT).elf: $(OBJS)
+	@$(CC) -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections $(WRAP) -Wl,-Map,$(OUT).map $(OBJS) -L$(CTRULIB)/lib -lcitro3d -lctru -lm -o $@
+
+# vertex shader -> object + header
+$(B)/obj/vshader.shbin.o: vshader.v.pica
+	@mkdir -p $(dir $@)
+	@picasso -o $(B)/obj/vshader.shbin $<
+	@cd $(B)/obj && bin2s -H vshader_shbin.h vshader.shbin | $(CC) -x assembler-with-cpp $(ARCH) -c - -o vshader.shbin.o
+$(B)/obj/gpu_pica.o: $(B)/obj/vshader.shbin.o
+
+# the recompiled code produces warnings by design
+$(patsubst %.c,$(B)/obj/%.o,$(notdir $(GEN))): WARN := -w
+$(patsubst %.c,$(B)/obj/%.o,$(notdir $(RT))):  WARN := -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Wno-format -Wno-format-truncation -Wno-incompatible-pointer-types -Wno-misleading-indentation
+$(B)/obj/main.o: WARN += -include crt_params.h    # main.c only includes it in Vulkan builds
+$(B)/obj/%.o: %.c Makefile
+	@mkdir -p $(dir $@)
+	@echo $(notdir $<)
+	@$(CC) $(CFLAGS) $(WARN) -MMD -MP -c $< -o $@
+
+clean:
+	@rm -rf $(B)
+-include $(OBJS:.o=.d)

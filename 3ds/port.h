@@ -1,0 +1,64 @@
+/* Shared by the files of the 3DS layer. */
+#pragma once
+#include <3ds.h>
+#include <stdio.h>
+#include "psx.h"
+#include "gpu.h"
+
+#define DATA_DIR "sdmc:/3ds/hmbtn/"
+
+void port_close(void) __attribute__((noreturn));     /* platform_3ds.c: the HOME menu closes the game */
+
+/* gpu_thread.c: the PS1 GPU on its own CPU core */
+extern int opt_thread, opt_shots, opt_burst, opt_hash;        /* hmbtn.ini: gputhread, shots, hash */
+extern int gpu_core;                               /* core in use, -1 = no thread */
+extern volatile u32 tick_gpu, tick_present;        /* time spent (cumulative ticks) */
+extern volatile u32 shown_frames;                  /* pictures put on the top screen */
+extern volatile u32 mid_frames, mid_draws;         /* in-between pictures shown, their batches */
+extern const char *volatile gpu_stage;             /* what the drawing thread waits for or does */
+void gpu_thread_report(FILE *f);
+void gpu_pica_report(FILE *f);                      /* when it hangs */
+void gpu_pica_flip(const GpuDisplay *d);
+bool gpu_pica_mid(const GpuDisplay *d);
+void gpu_thread_start(void);
+void gpu_thread_stop(void);
+void gpu_thread_sync(void);                        /* wait until everything queued is drawn */
+void gpu_thread_frame(int frame);                  /* end of a PS1 frame: show the picture */
+
+int platform_3d_scene(void);                       /* wide_3ds.c */
+void gpu_thread_view(int dark, bool hold, bool below);   /* as gpu_pica_view */
+void gpu_thread_shot(int frame);
+
+/* gpu_pica.c: drawing with the graphics chip */
+extern int opt_renderer;                           /* hmbtn.ini: pica (1 = graphics chip) */
+extern volatile u32 hw_changes, hw_draws, hw_decodes, hw_readbacks, hw_wait;
+extern volatile float hw_gpu_ms;
+bool gpu_pica_start(void);
+void gpu_pica_stop(void);
+void gpu_pica_frame(const GpuDisplay *d, bool show);
+void gpu_pica_view(int dark, bool hold, bool below);   /* dark 0-16; hold: the top screen keeps its picture; below: the game's goes to the bottom one */
+const u16 *gpu_pica_low(void);
+const u16 *gpu_pica_top(bool *c24);                     /* testing: the top screen's picture */
+extern const char *volatile pause_text;
+
+/* snd_thread.c: the sound unit on core 2 */
+extern int opt_sndthread;
+extern volatile u32 tick_snd;
+extern u32 snd_syncs;
+void snd_thread_start(void);
+void snd_thread_stop(void);
+void snd_thread_sync(void);
+void snd_thread_report(FILE *f);
+void snd_thread_frame(void);
+
+/* audio_3ds.c */
+void audio_push(const int16_t *stereo, int frames);
+extern const char *audio_state;
+extern u32 audio_gaps;
+void audio_start(void);
+void audio_stop(void);
+void audio_pause(void);                            /* the silence that just was is no gap */
+uint32_t hash_words(const void *p, size_t bytes);
+#define DEFAULTS 7                  /* raised when an option becomes the default */
+extern bool port_defaults_new;      /* hmbtn.ini is older: what port_loaded() switched on is to be written */
+

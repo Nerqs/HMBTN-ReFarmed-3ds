@@ -1,0 +1,434 @@
+/* Nintendo 3DS frontend: the counterpart of runtime/platform_sdl.c.
+ *
+ * Top screen:    the game, 400x240 (wide_3ds.c, gpu_thread.c), or 320x240 centred without the graphics chip.
+ * Bottom screen: the clock, the rucksack, the map and the other pages; pausing (ui.c).
+ *
+ * Every second a line is added to sdmc:/3ds/hmbtn/perf.csv.  The time spent in the sound and disc
+ * code is measured with the linker's --wrap option (see 3ds/Makefile). */
+#include <ctype.h>
+#include "port.h"
+#include "disc_patch.h"
+#include "gpu_hw.h"
+#include "ui.h"
+#include "wide.h"
+#include "gte.h"
+
+u32 __stacksize__ = 4 * 1024 * 1024;      /* the recompiled code nests as deeply as the game does */
+
+uint16_t g_pad_buttons[2];
+bool g_pad_connected[2];
+
+static int ready;
+static const char *volatile main_stage = "start";
+static FILE *perf;
+static bool new_3ds;
+static aptHookCookie apt_cookie;
+
+/* ------------------------------------------------------------------ time accounting */
+static u64 t_spu, t_cd, t_wait, t_work, t_work_max;
+static u64 work_start, next_frame, sec_start;
+static int sec_frames;
+
+static double ms(u64 ticks) { return (double)ticks * 1000.0 / SYSCLOCK_ARM11; }
+
+/* the scheduler bringing the sound up to date (with the sound thread: queueing it) */
+void __real_spu_catch_up(void);
+void __wrap_spu_catch_up(void) {
+    u64 t = svcGetSystemTick();
+    __real_spu_catch_up();
+    t_spu += svcGetSystemTick() - t;
+}
+
+void __real_cdrom_read_event(void);
+void __wrap_cdrom_read_event(void) {
+    u64 t = svcGetSystemTick();
+    __real_cdrom_read_event();
+    t_cd += svcGetSystemTick() - t;
+}
+
+#ifdef GPU_PROFILE      /* make EXTRA=-DGPU_PROFILE: where the time goes, in prof.csv */
+extern uint32_t prof_px[4], prof_tri, prof_fill, prof_copy, prof_upload, prof_blend;
+static u32 prof_gte, prof_gte_n, prof_io;
+void __real_gte_command(uint32_t op);
+void __wrap_gte_command(uint32_t op) {
+    u32 t = (u32)svcGetSystemTick();
+    __real_gte_command(op);
+    prof_gte += (u32)svcGetSystemTick() - t;
+    prof_gte_n++;
+}
+uint32_t __real_mem_read32_slow(uint32_t a);
+uint32_t __wrap_mem_read32_slow(uint32_t a) { prof_io++; return __real_mem_read32_slow(a); }
+static void profile(int frame, double n) {
+    static FILE *f;
+    if (!f && (f = fopen(DATA_DIR "prof.csv", "w")))
+        fprintf(f, "frame,raw_px,flat_px,gouraud_px,other_px,triangles,gte_ms,gte_calls,slow_reads,fill_px,copy_px,upload_px,blend_px,tmode\n");
+    if (!f) return;
+    fprintf(f, "%d,%.0f,%.0f,%.0f,%.0f,%.0f,%.2f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%lu\n", frame, prof_px[0] / n, prof_px[1] / n, prof_px[2] / n,
+            prof_px[3] / n, prof_tri / n, ms(prof_gte) / n, prof_gte_n / n, prof_io / n,
+            prof_fill / n, prof_copy / n, prof_upload / n, prof_blend / n, (unsigned long)(gpu_read_status() >> 7 & 3));
+    fflush(f);
+    memset(prof_px, 0, sizeof prof_px);
+    prof_tri = prof_gte = prof_gte_n = prof_io = prof_fill = prof_copy = prof_upload = prof_blend = 0;
+}
+#endif
+
+/* ------------------------------------------------------------------ input */
+static const struct { const char *name; uint16_t pad; u32 key; } buttons[14] = {
+    /* by position: B is the bottom button like Cross, A the right one like Circle, ... */
+    { "up", PAD_UP, KEY_UP }, { "down", PAD_DOWN, KEY_DOWN },        /* D-pad or Circle Pad */
+    { "left", PAD_LEFT, KEY_LEFT }, { "right", PAD_RIGHT, KEY_RIGHT },
+    { "cross", PAD_CROSS, KEY_B }, { "circle", PAD_CIRCLE, KEY_A },
+    { "square", PAD_SQUARE, KEY_Y }, { "triangle", PAD_TRIANGLE, KEY_X },
+    { "l1", PAD_L1, KEY_L }, { "r1", PAD_R1, KEY_R }, { "l2", PAD_L2, KEY_ZL }, { "r2", PAD_R2, KEY_ZR },
+    { "start", PAD_START, KEY_START }, { "select", PAD_SELECT, KEY_SELECT },
+};
+
+/* testing, set in hmbtn.ini:
+ *   input = frame:button[:duration],...    scripted buttons
+ *   auto = N                               from frame N: press Cross/Start and walk around
+ *   shots = N, hash = N                    every N frames: save a BMP / log VRAM and RAM checksums
+ *   gputhread = 0                          draw on the main core */
+static struct { int start, len; uint16_t pad; } script[256];
+static int nscript, autoplay;
+
+static void parse_script(const char *s) {
+    while (*s && nscript < 256) {
+        char name[16] = "";
+        int frame, len = 4, n = 0;
+        if (sscanf(s, "%d:%15[a-z0-9]%n", &frame, name, &n) < 2) break;
+        s += n;
+        if (*s == ':') { len = atoi(++s); while (isdigit((unsigned char)*s)) s++; }
+        for (int i = 0; i < 14; i++)
+            if (!strcmp(name, buttons[i].name)) {
+                script[nscript].start = frame;
+                script[nscript].len = len;
+                script[nscript++].pad = buttons[i].pad;
+            }
+        if (*s == ',') s++;
+    }
+}
+
+static int close_at;                       /* testing, quit = frame: as if closed from the HOME menu */
+static int defaults_done;                  /* the DEFAULTS hmbtn.ini has had */
+bool port_defaults_new;
+
+bool platform_set_binding(const char *key, const char *val) {
+    if (!strcmp(key, "defaults")) { defaults_done = atoi(val); return true; }
+    if (!strcmp(key, "quit")) { close_at = atoi(val); return true; }
+    if (!strcmp(key, "input")) { parse_script(val); return true; }
+    if (!strcmp(key, "auto")) { autoplay = atoi(val); return true; }
+    if (!strcmp(key, "shots")) { opt_shots = atoi(val); return true; }
+    if (!strcmp(key, "burst")) { opt_burst = atoi(val); return true; }       /* shots only in the 24 frames from here */
+    if (!strcmp(key, "hash")) { opt_hash = atoi(val); return true; }
+    if (!strcmp(key, "pica")) { opt_renderer = atoi(val); return true; }
+    if (!strcmp(key, "wide")) return true;      /* (always, now) */
+    if (!strcmp(key, "sndthread")) { opt_sndthread = atoi(val); return true; }
+    if (!strcmp(key, "gputhread")) { opt_thread = atoi(val); return true; }
+    return ui_script(key, val);
+}
+
+static uint16_t read_buttons(int frame) {
+    uint16_t b = 0;
+    hidScanInput();
+    u32 held = hidKeysHeld();
+    if (g_cfg.abswap) held = (held & ~(u32)(KEY_A | KEY_B)) | (held & KEY_A ? KEY_B : 0) | (held & KEY_B ? KEY_A : 0);
+    for (int i = 0; i < 14; i++) if (held & buttons[i].key) b |= buttons[i].pad;
+    for (int i = 0; i < nscript; i++)
+        if (frame >= script[i].start && frame < script[i].start + script[i].len) b |= script[i].pad;
+    b |= tour_pad(frame);
+    if (autoplay && frame >= autoplay) {
+        static const uint16_t way[4] = { PAD_DOWN, PAD_RIGHT, PAD_UP, PAD_LEFT };
+        int t = frame - autoplay;
+        if (t % 80 < 6) b |= PAD_CROSS;
+        else if (t % 80 >= 40 && t % 80 < 46) b |= PAD_START;
+        else if (t > 2400) b |= way[t / 150 % 4];
+    }
+    return b;
+}
+
+/* ------------------------------------------------------------------ init / exit */
+static void on_apt(APT_HookType hook, void *arg) {
+    (void)arg;
+    if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP) gpu_thread_sync();   /* leave the screen alone */
+}
+
+/* The program stopped moving (no frame for 5 seconds): what each part is doing goes to freeze.log, for
+ * whoever looks for the reason.  Once, and not while the HOME menu is open. */
+static volatile bool watching = true, paused;
+static uintptr_t main_sp;
+static void game_clock(FILE *f) {                   /* does the game's own time go on? */
+    fprintf(f, "clock %llu, next event %llu, scale %lu, interrupts %lX of %lX, status %08lX, in one %d; events", (unsigned long long)g_cpu.cycles, (unsigned long long)g_cpu.next_event,
+            (unsigned long)g_cycle_scale, (unsigned long)g_istat, (unsigned long)g_imask, (unsigned long)g_cpu.sr, (int)g_in_exception);
+    for (int i = 0; i < EV_COUNT; i++) fprintf(f, " %lld", (long long)sched_when(i));
+    fprintf(f, "\n");
+}
+static void watchdog(void *arg) {
+    (void)arg;
+    u32 last = 0;
+    int still = 0;
+    bool told = false;
+    while (watching) {
+        svcSleepThread(250000000);
+        u32 n = (u32)frame_count();
+        still = n == last && n > 60 && !paused && aptIsActive() ? still + 1 : 0;
+        last = n;
+        if (still < 20 || told) continue;
+        told = true;
+        FILE *f = fopen(DATA_DIR "freeze.log", "w");
+        if (!f) continue;
+        fprintf(f, "version 7.10, no new frame after %lu; game at %08lX, ra %08lX, sp %08lX, area %d\n", (unsigned long)n, (unsigned long)g_cpu.cur_func,
+                (unsigned long)g_cpu.r[31], (unsigned long)g_cpu.r[29], *(uint16_t *)(g_ram + 0x71AFE));
+        fprintf(f, "better3d %d interp %d abswap %d, main thread: %s\n", g_cfg.better3d, g_cfg.interp, g_cfg.abswap, main_stage);
+        for (int i = 0; i < 3; i++) { fprintf(f, "%08lX %08lX  ", (unsigned long)g_cpu.cur_func, (unsigned long)g_cpu.r[31]); game_clock(f); svcSleepThread(50000000); }
+        fflush(f);
+        snd_thread_report(f);
+        fprintf(f, "stack %08lX, port_close %08lX\n", (unsigned long)main_sp, (unsigned long)port_close);
+        gpu_thread_report(f);
+        fclose(f);
+        FILE *d = fopen(DATA_DIR "freeze_stack.bin", "wb");
+        if (d) { fwrite((void *)(main_sp - 0x20000), 1, 0x21000, d); fclose(d); }
+        d = fopen(DATA_DIR "freeze_ram.bin", "wb");
+        if (d) { fwrite(g_ram, 1, 2 << 20, d); fclose(d); }
+    }
+}
+
+static void close_step(const char *what) {
+    static u64 start;
+    if (!start) start = svcGetSystemTick();
+    FILE *f = fopen(DATA_DIR "close.log", "a");
+    if (f) { fprintf(f, "%6.0f ms  %s\n", ms(svcGetSystemTick() - start), what); fclose(f); }
+}
+
+static volatile bool closed;
+static void closer(void *arg) {
+    (void)arg;
+    ui_stop(); close_step("bottom screen");
+    disc_ahead_stop(); close_step("disc");
+    snd_thread_stop(); close_step("sound thread");
+    audio_stop(); close_step("sound");
+    gpu_thread_stop(); close_step("graphics");
+    gfxExit(); close_step("screens");
+    closed = true;
+}
+static void on_exit_(void) { if (!closed) closer(NULL); }
+
+/* The HOME menu's "close".  The screens and the graphics chip may not be the program's then, and a
+ * thread that waits for either would wait for ever: the parts are stopped by a thread of their own,
+ * with a time limit.  Then the program ends as libctru ends one: the files closed first, the HOME menu
+ * told last, the memory given back (telling the menu and then using the SD card once more, and
+ * svcExitProcess with everything still open, restarted the console).  close.log says how far it came. */
+void platform_shutdown(void);
+void port_close(void) {
+    watching = false;
+    remove(DATA_DIR "close.log");
+    close_step("asked to close");
+    memcard_flush();
+    platform_shutdown();
+    close_step("save and log written");
+    s32 prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    Thread t = threadCreate(closer, NULL, 32 * 1024, prio - 1, 0, false);
+    for (int i = 0; t && !closed && i < 250; i++) svcSleepThread(10000000);
+    aptUnhook(&apt_cookie);
+    osSetSpeedupEnable(false);
+    if (closed) {
+        threadJoin(t, U64_MAX);
+        threadFree(t);
+        close_step("all stopped: normal end");
+        exit(0);
+    }
+    close_step("not all stopped: leaving anyway");       /* (a thread still runs: its memory stays) */
+    fflush(NULL);
+    archiveUnmountAll();
+    fsExit();
+    hidExit();
+    aptExit();
+    srvExit();
+    svcExitProcess();
+}
+
+int platform_init(void) {
+    int here;
+    main_sp = (uintptr_t)&here & ~7u;
+    osSetSpeedupEnable(true);                        /* New 3DS: 804 MHz + L2 cache */
+    gfxInit(GSP_BGR8_OES, GSP_RGB565_OES, false);    /* (room for 24 bits: gpu_pica.c switches) */
+    gfxSetScreenFormat(GFX_TOP, GSP_RGB5_A1_OES);
+    gfxSetDoubleBuffering(GFX_BOTTOM, false);
+    APT_CheckNew3DS(&new_3ds);
+    atexit(on_exit_);
+    aptHook(&apt_cookie, on_apt, NULL);
+    audio_start();
+    snd_thread_start();
+    gpu_thread_start();
+    ui_start();
+    remove(DATA_DIR "perf.old");                      /* the last session's stays */
+    rename(DATA_DIR "perf.csv", DATA_DIR "perf.old");
+    threadCreate(watchdog, NULL, 32 * 1024, 0x2D, gpu_core >= 0 ? 2 : 0, true);
+    perf = fopen(DATA_DIR "perf.csv", "w");
+    if (perf) fprintf(perf, "snd_ms,pica_ms,draws,decodes,readbacks,pica_wait_ms,better3d,mids,frame,fps,work_ms,work_max_ms,game_ms,spu_ms,cd_ms,wait_ms,gpu_ms,present_ms,shown,gaps,func\n");
+    ready = 1;
+    work_start = next_frame = sec_start = svcGetSystemTick();
+    return 0;
+}
+
+void platform_shutdown(void) {
+    if (perf) { fclose(perf); perf = NULL; }
+}
+
+void platform_error_box(const char *title, const char *msg) {
+    (void)title;
+    if (!ready) return;
+    platform_shutdown();
+    gpu_thread_sync();
+    ui_stop();
+    consoleInit(GFX_BOTTOM, NULL);
+    printf("\x1b[31mERRO\x1b[0m\n%s\n\nSTART para sair", msg);
+    while (aptMainLoop()) {
+        hidScanInput();
+        if (hidKeysDown() & KEY_START) break;
+        gfxFlushBuffers();
+        gspWaitForVBlank();
+    }
+}
+
+/* ------------------------------------------------------------------ speed meter */
+static void update_stats(int frame) {
+    static u32 last_gpu, last_present, last_shown;
+    u64 now = svcGetSystemTick();
+    sec_frames++;
+    if (now - sec_start < SYSCLOCK_ARM11) return;
+    double n = sec_frames, sec = ms(now - sec_start) / 1000.0, fps = n / sec;
+    u32 g = tick_gpu, p = tick_present, sh = shown_frames;
+    double work = ms(t_work) / n, spu = ms(t_spu) / n, cd = ms(t_cd) / n, wait = ms(t_wait) / n;
+    double gpu = ms(g - last_gpu) / n, pre = ms(p - last_present) / n, shown = (sh - last_shown) / sec;
+    double game = work - spu - cd - wait - (gpu_core < 0 ? gpu + pre : 0);
+    last_gpu = g; last_present = p; last_shown = sh;
+
+    static u32 ld, lc, lr, lw, last_snd, last_mid;
+    u32 a = hw_draws, b = hw_decodes, r = hw_readbacks, w = hw_wait, sn = tick_snd;
+    if (perf) fprintf(perf, "%.2f,%.2f,%.0f,%.1f,%lu,%.2f,%d,%lu,", ms(sn - last_snd) / n, (double)hw_gpu_ms, (double)(a - ld) / n, (double)(b - lc) / n, (unsigned long)(r - lr), ms(w - lw) / n, g_pgxp, (unsigned long)(mid_frames - last_mid));
+    last_mid = mid_frames;
+    char m[6][48];
+    snprintf(m[0], 48, "Velocidade: %.0f%%  (%.1f fps)", fps / 59.29 * 100, fps);
+    snprintf(m[1], 48, "Jogo: %.1f de 16,9 ms por quadro", work - wait);
+    snprintf(m[2], 48, "Placa de vídeo: %.1f ms  (%s)", (double)hw_gpu_ms, g_gpu_hw ? "ligada" : "desligada");
+    snprintf(m[3], 48, "Som: %.1f ms, %s, %lu falhas", ms(sn - last_snd) / n, audio_state, (unsigned long)audio_gaps);
+    snprintf(m[4], 48, "Imagens novas: %.0f por segundo", shown);
+    snprintf(m[5], 48, "Versão 7.10, %s 3DS/2DS", new_3ds ? "New" : "Old");
+    ui_meter(m);
+    ld = a; lc = b; lr = r; lw = w; last_snd = sn;
+    if (perf) {
+        fprintf(perf, "%d,%.1f,%.2f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%lu,%08lX\n", frame, fps, work, ms(t_work_max),
+                game, spu, cd, wait, gpu, pre, shown, (unsigned long)audio_gaps, (unsigned long)g_cpu.cur_func);
+        static int lines;
+        if (++lines % 5 == 0) fflush(perf);
+    }
+#ifdef GPU_PROFILE
+    profile(frame, n);
+#endif
+    t_spu = t_cd = t_wait = t_work = t_work_max = 0;
+    sec_frames = 0;
+    sec_start = svcGetSystemTick();
+}
+
+/* fastload: "Now Loading", and the black pauses between places: after the fade nothing but a few
+ * rectangles is drawn (ui_played: not before the player has been in control, films look the same) */
+static bool loading(void) {
+    static u32 last;
+    static int quiet;
+    u32 n = hw_changes;
+    quiet = n - last <= 24 ? quiet + 1 : 0;
+    last = n;
+    bool now = quick_loading(quiet > 6 && g_gpu_hw && ui_played() && !platform_3d_scene());
+    quick_hold_music(now);
+    return now;
+}
+
+/* ------------------------------------------------------------------ once per PS1 frame */
+void platform_frame(void) {
+    int frame = (int)frame_count();
+    u64 t0 = svcGetSystemTick();
+    main_stage = "drawing thread";
+    gpu_thread_frame(frame);
+    g_pgxp = wide_on && g_cfg.better3d;
+    g_interp = g_pgxp && g_cfg.interp;
+    gte_set_precise_cull(g_pgxp);
+    main_stage = "sound thread";
+    snd_thread_frame();
+    main_stage = "frame";
+    u64 t1 = svcGetSystemTick();
+    if (gpu_core >= 0) t_wait += t1 - t0;
+    u64 w = t1 - work_start;
+    t_work += w;
+    if (w > t_work_max) t_work_max = w;
+
+    if (opt_hash && frame % opt_hash == 0) {
+        static FILE *f;
+        if (!f) f = fopen(DATA_DIR "hash_ram.csv", "w");
+        if (f) { fprintf(f, "%d,%08lX\n", frame, (unsigned long)hash_words(g_ram, sizeof g_ram)); fflush(f); }
+    }
+    update_stats(frame);
+
+    /* wait until the frame is due (59.29 Hz); short delays are caught up, long ones are not */
+    const u64 period = (u64)(SYSCLOCK_ARM11 / 59.2898);
+    next_frame += period;
+    u64 now = svcGetSystemTick();
+    if (now > next_frame + 3 * period) next_frame = now;
+    else if (memcard_busy() | loading() | quick_skipping()) next_frame = now;     /* fastcard, skipscenes: as fast as it goes */
+    else if (now < next_frame) svcSleepThread((s64)((double)(next_frame - now) * 1e9 / SYSCLOCK_ARM11));
+
+    if (!aptMainLoop() || (close_at && frame >= close_at)) port_close();
+    uint16_t pad = read_buttons(frame);
+    touchPosition t;
+    hidTouchRead(&t);
+    ui_frame(frame, (hidKeysHeld() & KEY_TOUCH) != 0, t.px, t.py);
+    u64 before = svcGetSystemTick();
+    paused = true; main_stage = "pause";
+    pad = ui_buttons(pad);
+    paused = false;
+    u64 after = svcGetSystemTick();
+    if (after - before > SYSCLOCK_ARM11 / 20) { next_frame = after; sec_start += after - before; }   /* paused */
+    g_pad_buttons[0] = quick_skip(pad);
+    main_stage = "game";
+    work_start = svcGetSystemTick();
+}
+
+/* ------------------------------------------------------------------ the rest of what the runtime asks for */
+/* What ReFarmed changes when hmbtn.ini says nothing: what saves waiting and effort is on, what
+ * changes the rules of the game is off (the bottom screen switches all of it). */
+void port_defaults(void) {
+    g_cfg.better3d = 1;                              /* (59 fps on the New 2DS) */
+    g_cfg.abswap = g_cfg.interp = 0;
+    g_cfg.autoslot = g_cfg.artfix = g_cfg.spritechair = g_cfg.shipreach = 0;
+    g_cfg.staminabar = g_cfg.clock24 = g_cfg.birthdays = g_cfg.friendpage = 0;
+    g_cfg.animalmarks = g_cfg.mailmark = g_cfg.tvmark = g_cfg.eggmarks = 0;
+    g_cfg.edgefill = g_cfg.mapext = 0;
+    g_cfg.fastcard = g_cfg.fastload = g_cfg.quickui = g_cfg.skipscenes = 1;
+    g_cfg.fast_cd = 8;
+    g_cfg.emptybag = g_cfg.doorreach = g_cfg.eggreach = g_cfg.giftback = 1;
+    g_cfg.textspeed = 2;
+    g_cfg.overclock = 100;
+    g_cfg.dualshock = 0;
+    g_cfg.draw_threads = 0;
+}
+/* An hmbtn.ini written by an earlier version keeps what was the default then: the options that
+ * became the default are switched on once ("defaults" says it was done), the rest is respected. */
+
+void port_loaded(void) {
+    g_cfg.interp = 0;                                /* (removed: too slow in the town; an older hmbtn.ini may still ask for it) */
+    if (defaults_done >= DEFAULTS) return;
+    Config keep = g_cfg;
+    port_defaults();
+    keep.better3d = g_cfg.better3d;
+    if (defaults_done < 6) keep.giftback = g_cfg.giftback;
+    if (defaults_done >= 5) { g_cfg = keep; port_defaults_new = true; return; }     /* (had all the others) */
+    keep.fastcard = g_cfg.fastcard; keep.fastload = g_cfg.fastload; keep.quickui = g_cfg.quickui;
+    keep.skipscenes = g_cfg.skipscenes; keep.emptybag = g_cfg.emptybag; keep.doorreach = g_cfg.doorreach;
+    keep.eggreach = g_cfg.eggreach; if (keep.textspeed < g_cfg.textspeed) keep.textspeed = g_cfg.textspeed;
+    g_cfg = keep;
+    port_defaults_new = true;
+}
+void platform_first_binding(int pad, int i, char *out, size_t n) { (void)pad; snprintf(out, n, "%s", i < 14 ? buttons[i].name : ""); }
+int platform_poll_quit(void) { return g_quit; }
+void platform_state_loaded(void) {}
+void platform_crt(int mode) { (void)mode; }
