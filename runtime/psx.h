@@ -321,6 +321,9 @@ typedef struct {
     int  nowilddog;             /* the stray dog never comes to the farm at night (fixes.c) */
     int  eggmarks;              /* a badge with the egg's quality on its picture in the menus (marks.c) */
     int  outfitshop;            /* Anna sells outfits: the overalls in other colours (outfit.c) */
+    int  better3d;              /* 3DS: precise corners, perspective, depth test, 24-bit colour (3ds/gpu_pica.c) */
+    int  abswap;                /* 3DS: A does what Cross does and B what Circle does, not by position */
+    int  giftback;              /* a gift worth no friendship is not taken (giftback.c) */
     int  tvmark;                /* a TV over the TV on Saturdays until TV Shopping is watched (marks.c) */
     int  mailmark;              /* an envelope over the mailbox while a letter waits (marks.c) */
     int  randomnames;           /* Select on the naming screen fills in a random name (names.c) */

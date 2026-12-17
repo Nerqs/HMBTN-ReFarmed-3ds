@@ -3,7 +3,12 @@
 #include <stdint.h>
 #include <string.h>
 #include "gte.h"
+#ifdef __3DS__
+#include "gte_state.h"
+#endif
 #include "gpu.h"
+
+extern uint32_t g_title_draws;   /* how many times the title screen (or the logo before it) was drawn */
 
 #if defined(__GNUC__)
 #define LIKELY(x)   __builtin_expect(!!(x), 1)
@@ -285,9 +290,13 @@ void stamina_glyph_others(int on);               /* fixes.c: the port's own lett
 void birthday_marks(CPU *c);                     /* friends.c: birthdays on the calendar */
 void birthday_text_asked(CPU *c);
 void birthday_text_loaded(void);
+void gift_liked(void);                                  /* gifts worth nothing not taken (giftback.c) */
+uint32_t gift_sprite(uint32_t like, int today, uint32_t sprite, int item);
+void gift_text_loaded(void);
 void hud_fade_anchor(int x, int y, int kind);     /* fixes.c: the clock see-through over the farmer */
 void hud_fade(CPU *c, uint32_t flag);
 void clock_begin(CPU *c);
+extern int g_hide_clock;                          /* fixes.c: the clock isn't drawn */
 void clock_window(CPU *c);
 void clock_window_done(CPU *c);
 extern int g_clock_draw;                          /* fixes.c: the clock routine is building */

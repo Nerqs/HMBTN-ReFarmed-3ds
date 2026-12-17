@@ -647,7 +647,7 @@ MODULE_ENTRY_HOOKS = {'saveload': {0x80136990: 'if (memcard_slot_auto()) { R[2] 
                                    # ... and the building picked at the carpenter's (runtime/buildorder.c)
                                    0x80134C48: 'gh_card_save(); build_card_save(); fridge_card_save();',
                                    0x80135380: 'gh_card_load(); build_card_load(); fridge_card_load();'},
-                      'GF_TITLE': {0x800B944C: 'g_menu_tile = 320;', 0x800B9324: 'g_menu_tile = -1;'},
+                      'GF_TITLE': {0x800B944C: 'g_menu_tile = 320; g_title_draws++;', 0x800B9324: 'g_menu_tile = -1; g_title_draws++;'},
                       # the player's drawing routine (a0 = its position): a second farmer is drawn
                       # by it first (runtime/p2.c)
                       # and its turn is taken once more by a second farmer after the player's;
@@ -678,7 +678,7 @@ MODULE_ENTRY_HOOKS = {'saveload': {0x80136990: 'if (memcard_slot_auto()) { R[2] 
                                   0x800D688C: 'if (item_picture_from_disc(c)) { R[2] = 0; return; }',
                                   # the clock: what it builds goes to the right edge in widescreen and
                                   # turns see-through over the farmer (runtime/fixes.c)
-                                  0x800FB674: 'clock_begin(c);',
+                                  0x800FB674: 'if (g_hide_clock) return; clock_begin(c);',   # (the 3DS shows it on the bottom screen)
                                   # bulk food: the shelf's buy question's new states (runtime/fixes.c)
                                   0x8011C298: 'if (bulk_food_state(c)) { R[2] = 0; return; }',
                                   0x80119AF0: 'if (bulk_wine_state(c)) { R[2] = 0; return; }',
@@ -713,6 +713,10 @@ MODULE_SITE_HOOKS['GF_FARM'].update({
     0x800FE9E0: 'R[2] = friend_next_wrap(R[2]);',
     0x800FEAB0: 'R[2] = friend_prev_wrap(R[2]);',
     0x800FC2D4: 'R[3] = friend_page(c, R[3]);'})
+# Gifts worth no friendship not taken (giftback, runtime/giftback.c): a talk script has asked how much
+# its villager likes the item in hand (800E8C14, stored by 800E8CE4), and a Harvest Sprite the same
+# (8010DE68, v1 at 8010DF10: s0 one was given today, s1 the sprite, s4 the item)
+MODULE_SITE_HOOKS['GF_FARM'].update({0x800E8CE4: 'gift_liked();', 0x8010DF10: 'R[3] = gift_sprite(R[3], R[16] != 0, R[17], (int16_t)R[20]);'})
 # Birthdays on the calendar (birthdays, runtime/friends.c): the hearts after the calendar's cursor
 # is drawn (800FA4F4 called from 800FA1B0), the names when its day's events are shown (8002261C
 # called from 800FA4C0) and once that text is loaded (80022A94, below)
@@ -735,7 +739,7 @@ MODULE_ENTRY_HOOKS['GF_FARM'][0x801105C8] = 'sprite_pick_from(c);'  # a sprite p
 MODULE_ENTRY_HOOKS['GF_FARM'][0x80110658] = 'if (sprite_pick_bed(c)) return;'  # ... the nearest
 MODULE_ENTRY_HOOKS['GF_FARM'][0x801103E8] = 'sprite_face_bed(c);'  # a sprite waters the bed ahead ...
 MODULE_ENTRY_HOOKS['GF_FARM'][0x8011031C] = 'sprite_face_bed(c);'  # ... or harvests it: facing it
-SITE_HOOKS[0x80022A94] = 'sprite_text_loaded(); build_text_loaded(); birthday_text_loaded(); outfit_text_loaded(); fridge_text_loaded(); shipbin_text_loaded();'
+SITE_HOOKS[0x80022A94] = 'sprite_text_loaded(); build_text_loaded(); birthday_text_loaded(); outfit_text_loaded(); gift_text_loaded(); fridge_text_loaded(); shipbin_text_loaded();'
 ENTRY_HOOKS[0x80022B98] = 'sprite_text_tick(c); outfit_text_tick(c);'
 SITE_HOOKS[0x80022CDC] = 'sprite_menu_answered(c, R[4]); build_menu_answered(R[4]); outfit_menu_answered(c, R[4]);'   # a menu's answer, just stored at gp+836
 # The carpenter's building order (buildorder, runtime/buildorder.c; site hooks run after their

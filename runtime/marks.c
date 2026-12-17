@@ -637,3 +637,12 @@ void egg_mark_menu(CPU *c) {
 void egg_mark_window(CPU *c) {
     egg_badge(c, c->r[18], (int16_t)MEM_R16(c->r[16]), (int16_t)MEM_R16(c->r[17]));
 }
+
+/* the cares an animal still needs today (bits: 0 talk, 1 brush, 2 milk, 3 shear, 4 feed): for the 3DS's bottom screen */
+unsigned animal_cares(uint32_t rec) {
+    static const uint8_t order[5] = { TALK, BRUSH, MILK, SHEAR, FEED };
+    int tall;
+    unsigned need = cares_left(rec, &tall), out = 0;
+    for (int i = 0; i < 5; i++) if (need >> order[i] & 1) out |= 1u << i;
+    return out;
+}

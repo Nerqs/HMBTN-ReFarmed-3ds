@@ -162,6 +162,7 @@ static bool carries(uint32_t in_hand, uint32_t slots) {
     return false;
 }
 
+uint32_t g_title_draws;
 void quick_bag_filter(void) {
     if (!g_cfg.emptybag) return;
     uint32_t drop = 0;

@@ -489,6 +489,7 @@ static uint32_t stamina_row(uint32_t ot, uint32_t p, int y, int label, uint32_t 
  * gets one of its own, the glyphs' (E100060Eh, 50% / 50%), drawn first. Kept apart for the game,
  * the second window's run and the second machine. */
 int g_clock_draw;
+int g_hide_clock;        /* the 3DS shows the time on the bottom screen */
 static uint32_t clock_ot;
 #define FADE_BODY 40                    /* how high the farmer is above its feet */
 #define FADE_HOLD 20                    /* frames it stays see-through after (no blinking) */

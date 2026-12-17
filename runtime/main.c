@@ -110,6 +110,9 @@ const char *exe_dir_path(void) { return exe_dir; }
 static void find_exe_dir(const char *argv0) {
 #ifdef _WIN32
     GetModuleFileNameA(NULL, exe_dir, sizeof exe_dir);
+#elif defined(__3DS__)
+    (void)argv0;                     /* not passed by every loader: use a fixed folder */
+    snprintf(exe_dir, sizeof exe_dir, "sdmc:/3ds/hmbtn/");
 #elif defined(__APPLE__)
     uint32_t size = sizeof exe_dir;
     if (_NSGetExecutablePath(exe_dir, &size)) snprintf(exe_dir, sizeof exe_dir, "%s", argv0);
@@ -324,6 +327,9 @@ static void set_option(const char *key, const char *val) {
     else if (!strcmp(key, "tvmark")) g_cfg.tvmark = atoi(val);
     else if (!strcmp(key, "nowilddog")) g_cfg.nowilddog = atoi(val);
     else if (!strcmp(key, "eggmarks")) g_cfg.eggmarks = atoi(val);
+    else if (!strcmp(key, "better3d")) g_cfg.better3d = atoi(val);
+    else if (!strcmp(key, "abswap")) g_cfg.abswap = atoi(val);
+    else if (!strcmp(key, "giftback")) g_cfg.giftback = atoi(val);
     else if (!strcmp(key, "outfitshop")) g_cfg.outfitshop = atoi(val);
     else if (!strcmp(key, "clock24")) g_cfg.clock24 = atoi(val);
     else if (!strcmp(key, "randomnames")) g_cfg.randomnames = atoi(val);
@@ -606,9 +612,15 @@ int main(int argc, char **argv) {
     for (int s = 0; s < 2; s++)
         for (int i = 0; i < CRT_PARAMS; i++) g_cfg.crt_param[s][i] = crt_params[s][i].def;
     g_cfg.crt_smooth = 1;
+#ifdef __3DS__
+    { extern void port_defaults(void); port_defaults(); }   /* 3ds/platform_3ds.c */
+#endif
     char ini[1200];
     snprintf(ini, sizeof ini, "%shmbtn.ini", exe_dir);
     load_ini(ini);
+#ifdef __3DS__
+    { extern void port_loaded(void); port_loaded(); }       /* 3ds/platform_3ds.c */
+#endif
     snprintf(ini_path, sizeof ini_path, "%s", ini);
     ini_time = ini_changed();           /* what is in it now is in use */
     for (int i = 1; i < argc; i++) {
@@ -905,6 +917,9 @@ int main(int argc, char **argv) {
     /* sprite quads at projected points are found by their tags, so texture packs record tags too
      * (without pgxp and widescreen they don't move or scale anything) */
     g_sprite_tags = (gpu_upscale() > 1 || (vk && g_cfg.upscale > 1)) && (g_pgxp || g_cfg.ws_w || g_texpack || g_texdump || g_texpack3d || g_texdump3d || g_btnstyle);
+#ifdef __3DS__
+    { extern void wide_start(void); wide_start(); }         /* 3ds/wide_3ds.c */
+#endif
     if (g_cfg.interp && g_pgxp) gpu_interp_enable();
     else if (g_cfg.interp) LOGW("interp needs upscale 2 or more and pgxp");
     p2view_init();

@@ -22,6 +22,11 @@ static bool path_dir(const char *p, char *dir, size_t n) {
     return true;
 }
 
+#ifdef __3DS__
+#include "../3ds/disc_patch.h"
+static FILE *patch;                 /* a translation's sectors */
+#endif
+
 bool cdrom_open_image(const char *path) {
     char binpath[2048];
     size_t pl = strlen(path);
@@ -51,17 +56,27 @@ bool cdrom_open_image(const char *path) {
         if (!binpath[0]) return false;
     }
     disc = fopen(binpath, "rb");
+#ifdef __3DS__
+    patch = patch_open();
+#endif
     if (!disc) { LOGE("cannot open disc image %s", binpath); return false; }
     fseek(disc, 0, SEEK_END);
     long sz = ftell(disc);
     disc_sectors = (uint32_t)(sz / SECTOR_RAW);
     LOGI("disc image %s: %u sectors", binpath, disc_sectors);
+#ifdef __3DS__
+    setvbuf(disc, NULL, _IONBF, 0);
+    disc_ahead_start(binpath);
+#endif
     return disc_sectors > 16;
 }
 
 int cdrom_read_sector_raw(uint32_t lba, uint8_t *buf) {
     if (use_pak) return cdpak_read_sector(lba, buf);
     if (!disc || lba >= disc_sectors) { memset(buf, 0, SECTOR_RAW); return 0; }
+#ifdef __3DS__
+    return disc_ahead_read(disc, patch, lba, buf);
+#endif
     fseek(disc, (long)lba * SECTOR_RAW, SEEK_SET);
     if (fread(buf, 1, SECTOR_RAW, disc) != SECTOR_RAW) return 0;
     return 1;
