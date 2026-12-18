@@ -154,6 +154,40 @@ enum { IDLE, STOW, TAKE, SWAP };
 /* the game's rule (800D5810): the basket, the animals, what is eaten at once and others are only carried in the hands */
 static bool goes_in_bag(u16 id) { return id && id < 350 && MEM_R32(MEM_R32(0x8006C858u) + id * 40u + 24) >> 31; }
 
+/* with bagstack (runtime/fixes.c) a place of the rucksack holds up to 99 of what piles in storage; the hands one */
+#define PILE_MOST 99
+static bool piles(u16 id) { return g_cfg.bagstack && id && id < 350 && !MEM_R8(MEM_R32(0x8006C858u) + id * 40u + 2); }
+static int many(const Thing *t) { return (s16)t->n < 1 ? 1 : (s16)t->n; }
+
+/* where the hands' item goes when put away (as R2 and bagstack do): its own pile, else a free place; -1 full */
+static int room_for(const Thing *bag, int places, u16 id) {
+    for (int i = 0; piles(id) && i < places; i++) if (bag[i].id == id && many(&bag[i]) < PILE_MOST) return i;
+    for (int i = 0; i < places; i++) if (!bag[i].id) return i;
+    return -1;
+}
+
+static void put_at(Thing *bag, int i, Thing h) {
+    if (bag[i].id) bag[i].n = (u16)(many(&bag[i]) + 1);
+    else { bag[i] = h; bag[i].n = 1; }
+}
+
+/* the item of place k to the hands, the one in them to the rucksack: what happens in memory, and what the
+ * pause shows beforehand.  One comes out of a pile; NULL done, else why not ("" nothing to say) */
+static const char *to_hands(Thing *hand, Thing *bag, int places, int k) {
+    Thing t = bag[k], h = *hand;
+    if (!t.id) return "";
+    if (h.id && !goes_in_bag(h.id)) return "O que está na mão não vai na mochila";
+    if (!(piles(t.id) && many(&t) >= 2)) { bag[k] = h; *hand = t; return NULL; }
+    if (h.id == t.id) return "";
+    int to = h.id ? room_for(bag, places, h.id) : -1;
+    if (h.id && to < 0) return "A mochila está cheia";
+    bag[k].n = (u16)(many(&t) - 1);
+    *hand = t;
+    hand->n = 1;
+    if (h.id) put_at(bag, to, h);
+    return NULL;
+}
+
 static void press(u32 button) {
     MEM_W32(GAME_HELD, MEM_R32(GAME_HELD) | button);
     MEM_W32(GAME_PRESSED, MEM_R32(GAME_PRESSED) | button);
@@ -225,21 +259,21 @@ static bool trade(int place) {                     /* the tool in hand and the o
  * the game's own window changes the two over in memory, and so does this, with what 800CCF58 does after it. */
 static void swap_items(void) {
     u32 state = MEM_R32(PLAYER_STATE);
-    Thing hand = get(hand_at[ITEM]);
+    Thing hand = get(hand_at[ITEM]), bag[8];
     if (state & NOT_NOW) return;
     job.step = IDLE;
-    if (!goes_in_bag(hand.id)) return;
-    for (u32 i = 0; i < 8; i++) {
-        u32 at = bag_at[ITEM] + i * 6;
-        Thing t = get(at);
-        if (t.id != job.id) continue;
-        put(at, hand);
-        put(hand_at[ITEM], t);
-        u32 kind = MEM_R16(MEM_R32(0x8006C858u) + t.id * 40u) & 0x180;
-        MEM_W32(PLAYER_STATE, (state & 0xE7FFFFFFu) | (kind ? 0x08000000u : 0x10000000u) | 0x8000u);
-        break;
-    }
     changed++;
+    read_bag(ITEM, bag);
+    int k = 0, places = 2 << (s16_at(PLAYER + BAG_LEVEL) & 3);
+    while (k < 8 && bag[k].id != job.id) k++;
+    if (k == 8 || places > 8) return;
+    const char *no = to_hands(&hand, bag, places, k);
+    if (no) { if (*no) say(no); return; }
+    write_bag(ITEM, bag);
+    put(hand_at[ITEM], hand);
+    u32 kind = MEM_R16(MEM_R32(0x8006C858u) + hand.id * 40u) & 0x180;
+    MEM_W32(PLAYER_STATE, (state & 0xE7FFFFFFu) | (kind ? 0x08000000u : 0x10000000u) | 0x8000u);
+    if (g_cfg.bagstack) bag_stack_pictures();
 }
 
 static void second_tool(void) {
@@ -351,10 +385,13 @@ static void choose(int kind, int place) {           /* -1: put away what is in h
     if (place >= 0) t = now.bag[kind][place];
     if (place >= 0 && !t.id) return;
     if (now.hand[ITEM].id) {                        /* what the game would not do is not shown either */
-        int used = 0;
-        for (int i = 0; i < now.places; i++) used += now.bag[ITEM][i].id != 0;
-        if (!goes_in_bag(now.hand[ITEM].id)) { say("O que está na mão não vai na mochila"); return; }
-        if ((kind == TOOL || place < 0) && used >= now.places) { say("A mochila está cheia"); return; }
+        Thing h = now.hand[ITEM], b[8];
+        const char *no = NULL;
+        memcpy(b, now.bag[ITEM], sizeof b);
+        if (!goes_in_bag(h.id)) no = "O que está na mão não vai na mochila";
+        else if (kind == TOOL || place < 0) no = room_for(b, now.places, h.id) < 0 ? "A mochila está cheia" : NULL;
+        else no = to_hands(&h, b, now.places, place);
+        if (no) { if (*no) say(no); return; }
     }
     if (!paused) {
         if (now.in_game + 12 < clock_now || duo.on || job.step) { say("Agora não dá para trocar"); return; }
@@ -362,6 +399,13 @@ static void choose(int kind, int place) {           /* -1: put away what is in h
         return;
     }
     if (kind == TOOL && now.hand[ITEM].id) choose(ITEM, -1);        /* (the game's rule) */
+    if (kind == ITEM) {                             /* (piles: one comes out, one goes onto its own) */
+        if (place >= 0) to_hands(&now.hand[ITEM], now.bag[ITEM], now.places, place);
+        else { put_at(now.bag[ITEM], room_for(now.bag[ITEM], now.places, now.hand[ITEM].id), now.hand[ITEM]); memset(&now.hand[ITEM], 0, sizeof(Thing)); }
+        plan.on = true;
+        changed++;
+        return;
+    }
     Thing hand = now.hand[kind];
     if (place >= 0) now.bag[kind][place] = hand;
     else {
@@ -1214,6 +1258,12 @@ static void draw_thing(const Thing *t, int x, int y, int usable) {      /* 2: th
         draw_icon(x + (SLOT - k->w) / 2, y + (SLOT - k->h) / 2, 1, k->px, k->w, k->h);
         draw_unclip();
     } else art_text(x + SLOT / 2, y + 10, 1, CENTER, INK, SLOT - 4, k->name);
+    if (!IS_CAN(t->id) && !(t->id <= 25) && piles(t->id) && many(t) >= 2) {     /* a pile's number */
+        char n[8];
+        snprintf(n, sizeof n, "%d", many(t));
+        for (int i = 0; i < 9; i++) if (i != 4) art_text(x + SLOT - 3 + i % 3 - 1, y + SLOT - 14 + i / 3 - 1, 1, RIGHT, PALE, 0, n);
+        art_text(x + SLOT - 3, y + SLOT - 14, 1, RIGHT, INK, 0, n);
+    }
     if (IS_CAN(t->id)) {                            /* the water left */
         char n[8];
         snprintf(n, sizeof n, "%d", t->n);

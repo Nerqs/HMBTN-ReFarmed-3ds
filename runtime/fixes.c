@@ -1146,6 +1146,14 @@ static void pictures_balance(CPU *c) {
     }
 }
 
+/* after the bottom screen of the 3DS has moved things in the rucksack itself (3ds/ui.c) */
+void bag_stack_pictures(void) {
+    CPU keep = g_cpu;
+    g_cpu.r[29] -= 256;
+    pictures_balance(&g_cpu);
+    g_cpu = keep;
+}
+
 /* from's onto to's (the same item) up to 99; what does not fit stays in from */
 static void pile_join(uint32_t from, uint32_t to) {
     int n = how_many(to) + how_many(from);
