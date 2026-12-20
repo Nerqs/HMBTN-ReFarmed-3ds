@@ -49,60 +49,60 @@ typedef struct {
     u8 restart;                         /* applied when the game starts */
     int wanted, stored;
 } Patch;
-#define P(key, field, on, save, restart, name, text) { key, name, text, &g_cfg.field, on, save, restart, 0, 0 }
+#define P(key, field, on, save, restart) { #key, T(opt_##key), T(opt_##key##_about), &g_cfg.field, on, save, restart, 0, 0 }
 static Patch comfort[] = {
-    P("better3d", better3d, 1, 0, 0, "3D melhorado", "Cenário firme, sem tremer, e cores mais suaves"),
-    P("abswap", abswap, 1, 0, 0, "Trocar A e B", "A confirma e B cancela, também nos textos"),
-    P("textspeed", textspeed, 2, 0, 0, "Velocidade do texto", "1x é o original. Toque para mudar, até 4x"),
-    P("quickui", quickui, 1, 0, 0, "Janelas rápidas", "Menus na hora e portas mais rápidas"),
-    P("autoslot", autoslot, 1, 0, 0, "Salvar sem perguntar", "Usa direto o cartão de memória 1"),
-    P("fastcard", fastcard, 1, 0, 0, "Cartão rápido", "Menos espera ao salvar e carregar"),
-    P("fastload", fastload, 1, 0, 0, "Carregar mais rápido", "Menos tempo no Now Loading e nas portas"),
-    P("fastcd", fast_cd, 8, 0, 0, "Disco rápido", "Lê o disco mais rápido ao carregar"),
-    P("skipscenes", skipscenes, 1, 0, 0, "Acelerar cenas", "Segure START durante uma cena"),
-    P("emptybag", emptybag, 1, 0, 0, "Mochila vazia não trava", "R e ZR não param você sem ter o que trocar"),
-    P("clock24", clock24, 1, 0, 0, "Relógio de 24 horas", "14:30 no lugar de PM 2:30"),
-    P("birthdays", birthdays, 1, 0, 0, "Aniversários", "Marcados no calendário da sua casa"),
-    P("friendpage", friendpage, 1, 0, 0, "Página de amizades", "Corações da cidade, no menu do START"),
-    P("animalmarks", animalmarks, 1, 0, 0, "Avisos nos animais", "Mostra o cuidado que falta hoje"),
-    P("mailmark", mailmark, 1, 0, 0, "Aviso de carta", "Um envelope na caixa de correio"),
-    P("tvmark", tvmark, 1, 0, 0, "Aviso da TV", "Lembra das compras na TV aos sábados"),
-    P("eggmarks", eggmarks, 1, 0, 0, "Qualidade dos ovos", "Uma letra na figura: N, G ou E"),
-    P("doorreach", doorreach, 1, 0, 0, "Portas mais fáceis", "Abrem mesmo sem ficar bem no meio"),
-    P("eggreach", eggreach, 1, 0, 0, "Ovos mais fáceis", "Pega o ovo sem ficar bem alinhado"),
-    P("giftback", giftback, 1, 0, 0, "Recusar presente à toa", "Só quando não mudaria nada na amizade"),
-    P("shipreach", shipreach, 1, 0, 0, "Caixa de venda maior", "Item jogado perto da caixa também entra"),
-    P("spritechair", spritechair, 1, 0, 0, "Cadeira do duende", "Corrige o pé cortado na casa dos duendes"),
-    P("randomnames", randomnames, 1, 0, 0, "Nomes sorteados", "SELECT sugere um nome na hora de batizar"),
+    P(better3d, better3d, 1, 0, 0),
+    P(abswap, abswap, 1, 0, 0),
+    P(textspeed, textspeed, 2, 0, 0),
+    P(quickui, quickui, 1, 0, 0),
+    P(autoslot, autoslot, 1, 0, 0),
+    P(fastcard, fastcard, 1, 0, 0),
+    P(fastload, fastload, 1, 0, 0),
+    P(fastcd, fast_cd, 8, 0, 0),
+    P(skipscenes, skipscenes, 1, 0, 0),
+    P(emptybag, emptybag, 1, 0, 0),
+    P(clock24, clock24, 1, 0, 0),
+    P(birthdays, birthdays, 1, 0, 0),
+    P(friendpage, friendpage, 1, 0, 0),
+    P(animalmarks, animalmarks, 1, 0, 0),
+    P(mailmark, mailmark, 1, 0, 0),
+    P(tvmark, tvmark, 1, 0, 0),
+    P(eggmarks, eggmarks, 1, 0, 0),
+    P(doorreach, doorreach, 1, 0, 0),
+    P(eggreach, eggreach, 1, 0, 0),
+    P(giftback, giftback, 1, 0, 0),
+    P(shipreach, shipreach, 1, 0, 0),
+    P(spritechair, spritechair, 1, 0, 0),
+    P(randomnames, randomnames, 1, 0, 0),
 };
 static Patch rules[] = {
-    P("bagstack", bagstack, 1, 1, 1, "Empilhar na mochila", "99 por lugar. Guarde tudo antes de desligar"),
-    P("pileamount", pileamount, 1, 0, 0, "Escolher a quantidade", "Com a opção de cima: quantos mover"),
-    P("shipopen", shipopen, 1, 0, 0, "Abrir a caixa de venda", "Pegue de volta o que pôs hoje"),
-    P("bulkfood", bulkfood, 1, 0, 0, "Comprar em quantidade", "A loja pergunta quantos você quer"),
-    P("cropwalk", cropwalk, 1, 0, 0, "Andar nas plantações", "Dá para chegar no meio do 3x3"),
-    P("runthrough", runthrough, 1, 0, 0, "Passar pelos animais", "Correndo, vacas e ovelhas não bloqueiam"),
-    P("bellherd", bellherd, 1, 0, 0, "Sino chama todos", "Todos saem do celeiro, ou voltam para ele"),
-    P("nowilddog", nowilddog, 1, 0, 0, "Sem cão selvagem", "Ele não ataca os animais à noite"),
-    P("earlycabinet", earlycabinet, 1, 0, 0, "Armário desde o começo", "As caixas da primeira casa viram armário"),
-    P("sturdygreenhouse", sturdygreenhouse, 1, 0, 0, "Estufa resistente", "Tempestades não quebram a estufa"),
-    P("biggreenhouse", biggreenhouse, 1, 1, 1, "Estufa maior", "Mais 12 fileiras de canteiros"),
-    P("bigfridge", bigfridge, 1, 1, 1, "Geladeira grande", "À venda na TV: mais 64 lugares"),
-    P("buildorder", buildorder, 1, 1, 1, "Escolher a construção", "Você decide a ordem com o carpinteiro"),
-    P("spritehire", spritehire, 1, 1, 1, "Contratar duendes", "Pagos, por uma semana ou 30 dias"),
-    P("outfitshop", outfitshop, 1, 1, 1, "Loja de roupas", "A Anna vende macacões de 10 cores"),
+    P(bagstack, bagstack, 1, 1, 1),
+    P(pileamount, pileamount, 1, 0, 0),
+    P(shipopen, shipopen, 1, 0, 0),
+    P(bulkfood, bulkfood, 1, 0, 0),
+    P(cropwalk, cropwalk, 1, 0, 0),
+    P(runthrough, runthrough, 1, 0, 0),
+    P(bellherd, bellherd, 1, 0, 0),
+    P(nowilddog, nowilddog, 1, 0, 0),
+    P(earlycabinet, earlycabinet, 1, 0, 0),
+    P(sturdygreenhouse, sturdygreenhouse, 1, 0, 0),
+    P(biggreenhouse, biggreenhouse, 1, 1, 1),
+    P(bigfridge, bigfridge, 1, 1, 1),
+    P(buildorder, buildorder, 1, 1, 1),
+    P(spritehire, spritehire, 1, 1, 1),
+    P(outfitshop, outfitshop, 1, 1, 1),
 };
 static Patch cheats[] = {
-    P("cheat_stamina", cheat_stamina, 1, 0, 0, "Energia sem fim", "Você nunca cansa nem desmaia"),
-    P("cheat_clock", cheat_clock, 1, 0, 0, "Parar o relógio", "O dia só passa quando você dorme"),
-    P("cheat_bag", cheat_bag, 1, 1, 0, "Mochila maior", "Oito lugares. Fica no save"),
-    P("cheat_items", cheat_items, 1, 1, 0, "Materiais no máximo", "Madeira, feno e ração: 999. Fica no save"),
-    P("cheat_tools", cheat_tools, 1, 1, 0, "Ferramentas treinadas", "Nível máximo. Fica no save"),
-    P("cheat_money", cheat_money, 100000, 1, 1, "Começar com 100.000 G", "Ao entrar na fazenda. Fica no save"),
+    P(cheat_stamina, cheat_stamina, 1, 0, 0),
+    P(cheat_clock, cheat_clock, 1, 0, 0),
+    P(cheat_bag, cheat_bag, 1, 1, 0),
+    P(cheat_items, cheat_items, 1, 1, 0),
+    P(cheat_tools, cheat_tools, 1, 1, 0),
+    P(cheat_money, cheat_money, 100000, 1, 1),
 };
 #define COUNT(a) (int)(sizeof a / sizeof *a)
 static struct { const char *name; Patch *p; int n, scroll; } groups[3] = {
-    { "Conforto", comfort, COUNT(comfort), 0 }, { "Jogo", rules, COUNT(rules), 0 }, { "Trapaças", cheats, COUNT(cheats), 0 },
+    { T(grp_comfort), comfort, COUNT(comfort), 0 }, { T(grp_game), rules, COUNT(rules), 0 }, { T(grp_cheats), cheats, COUNT(cheats), 0 },
 };
 
 /* ------------------------------------------------------------------ state */
@@ -201,11 +201,11 @@ static void put_at(Thing *bag, int i, Thing h) {
 static const char *to_hands(Thing *hand, Thing *bag, int places, int k) {
     Thing t = bag[k], h = *hand;
     if (!t.id) return "";
-    if (h.id && !goes_in_bag(h.id)) return "O que está na mão não vai na mochila";
+    if (h.id && !goes_in_bag(h.id)) return T(hand_not_in_bag);
     if (!(piles(t.id) && many(&t) >= 2)) { bag[k] = h; *hand = t; return NULL; }
     if (h.id == t.id) return "";
     int to = h.id ? room_for(bag, places, h.id) : -1;
-    if (h.id && to < 0) return "A mochila está cheia";
+    if (h.id && to < 0) return T(bag_full);
     bag[k].n = (u16)(many(&t) - 1);
     *hand = t;
     hand->n = 1;
@@ -315,11 +315,11 @@ static void second_tool(void) {
     if (!x_button.fresh) return;
     x_button.fresh = false;
     if (clock_now > x_button.until) return;
-    if (get(hand_at[ITEM]).id) { say("Guarde o item da mão para usar o X"); return; }
+    if (get(hand_at[ITEM]).id) { say(T(x_put_away)); return; }
     Thing hand = get(hand_at[TOOL]);
     if (second && hand.id == second) { press(GAME_SQUARE); return; }
     duo.place = second ? place_of_tool((u16)second) : -1;
-    if (!trade(duo.place)) { open_page(BAG); say("Escolha na bolsa a ferramenta do X"); return; }
+    if (!trade(duo.place)) { open_page(BAG); say(T(x_choose)); return; }
     duo.on = true;
     duo.back = hand.id;
     press(GAME_SQUARE);
@@ -328,7 +328,7 @@ static void second_tool(void) {
 static void set_second(int place) {                 /* -1: none */
     u16 id = place < 0 ? 0 : now.bag[TOOL][place].id;
     if (place >= 0 && !id) return;
-    if (!now.in_game) { say("Agora não dá para trocar"); return; }      /* the demo's tools */
+    if (!now.in_game) { say(T(cant_swap_now)); return; }      /* the demo's tools */
     second = id;
     for_x = false;
     note[0] = 0;
@@ -415,13 +415,13 @@ static void choose(int kind, int place) {           /* -1: put away what is in h
         Thing h = now.hand[ITEM], b[8];
         const char *no = NULL;
         memcpy(b, now.bag[ITEM], sizeof b);
-        if (!goes_in_bag(h.id)) no = "O que está na mão não vai na mochila";
-        else if (kind == TOOL || place < 0) no = room_for(b, now.places, h.id) < 0 ? "A mochila está cheia" : NULL;
+        if (!goes_in_bag(h.id)) no = T(hand_not_in_bag);
+        else if (kind == TOOL || place < 0) no = room_for(b, now.places, h.id) < 0 ? T(bag_full) : NULL;
         else no = to_hands(&h, b, now.places, place);
         if (no) { if (*no) say(no); return; }
     }
     if (!paused) {
-        if (now.in_game + 12 < clock_now || duo.on || job.step) { say("Agora não dá para trocar"); return; }
+        if (now.in_game + 12 < clock_now || duo.on || job.step) { say(T(cant_swap_now)); return; }
         take(kind, t.id);
         return;
     }
@@ -438,7 +438,7 @@ static void choose(int kind, int place) {           /* -1: put away what is in h
     else {
         int free = 0;
         while (free < now.places && now.bag[kind][free].id) free++;
-        if (free == now.places) { say("A mochila está cheia"); return; }
+        if (free == now.places) { say(T(bag_full)); return; }
         now.bag[kind][free] = hand;
     }
     now.hand[kind] = t;
@@ -469,9 +469,9 @@ static void follow_plan(void) {
 #define FIELD 0x80071DFCu
 #define HOTHOUSE 0x80074124u
 
-static const char *const seasons[4] = { "Primavera", "Verão", "Outono", "Inverno" };
-static const char *const season_short[4] = { "Pri", "Ver", "Out", "Inv" };
-static const char *const weekdays[7] = { "Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb" };
+static const char *const seasons[4] = { T(spring), T(summer), T(fall), T(winter) };
+static const char *const season_short[4] = { T(spring_short), T(summer_short), T(fall_short), T(winter_short) };
+static const char *const weekdays[7] = { T(sun), T(mon), T(tue), T(wed), T(thu), T(fri), T(sat) };
 
 /* the number and first portrait of each (runtime/friends.c) */
 static const struct { u8 id; const char *name; u16 face; } people[] = {
@@ -492,10 +492,10 @@ static const struct { const char *name; u16 face; } elves[7] = {
 /* the map's 15 points, from the game's tables (80128424: areas to points, 801284AC: where they are) */
 enum { PLACES = 15, AWAY = -1, ROAD = -2 };
 static const struct { s16 x, y; const char *name; } places[PLACES] = {
-    { 137, 94, "Sua fazenda" }, { 185, 121, "Granja" }, { 210, 140, "Rancho Yodel" }, { 167, 67, "Ferreiro e vinícola" },
-    { 197, 46, "Biblioteca e casas" }, { 231, 62, "Mercado e clínica" }, { 266, 90, "Igreja" }, { 204, 85, "Pousada" },
-    { 234, 112, "Praça das Rosas" }, { 261, 134, "Praia" }, { 140, 150, "Casa do Gotz" }, { 80, 100, "Fonte termal" },
-    { 48, 78, "Lago" }, { 87, 52, "Montanha" }, { 109, 25, "Topo da montanha" },
+    { 137, 94, T(place_farm) }, { 185, 121, T(place_poultry) }, { 210, 140, T(place_yodel) }, { 167, 67, T(place_smith) },
+    { 197, 46, T(place_library) }, { 231, 62, T(place_market) }, { 266, 90, T(place_church) }, { 204, 85, T(place_inn) },
+    { 234, 112, T(place_square) }, { 261, 134, T(place_beach) }, { 140, 150, T(place_gotz) }, { 80, 100, T(place_spring) },
+    { 48, 78, T(place_lake) }, { 87, 52, T(place_mountain) }, { 109, 25, T(place_top) },
 };
 static int place_of(int area) {
     static const u8 runs[][3] = { { 1, 6, 0 }, { 48, 50, 1 }, { 8, 10, 2 }, { 34, 38, 3 }, { 20, 25, 4 }, { 29, 33, 5 }, { 39, 41, 6 }, { 26, 28, 7 },
@@ -512,7 +512,7 @@ static bool in(int x, int y, int bx, int by, int w, int h) { return x >= bx && x
 static void set_patch(Patch *p) {
     if (p->value == &g_cfg.textspeed) p->wanted = p->wanted >= 4 ? 1 : p->wanted + 1;
     else p->wanted = p->wanted ? 0 : p->on;
-    if (p->restart) say(p->wanted ? "Vai valer ao abrir o jogo de novo" : "Desliga ao abrir o jogo de novo");
+    if (p->restart) say(p->wanted ? T(applies_on_restart) : T(off_on_restart));
     else *p->value = p->wanted;
     store = true;
     changed++;
@@ -532,7 +532,7 @@ static void all_off(void) {
             if (p->value != &g_cfg.textspeed) { if (p->wanted) set_patch(p); }
             else if (p->wanted != 1) { p->wanted = 4; set_patch(p); }
         }
-    say("Todos os patches foram desligados");
+    say(T(all_patches_off));
 }
 
 static u32 beast;                                   /* the animals' page: the one whose card is open */
@@ -644,8 +644,8 @@ static void touch(bool held, int x, int y) {
             if (in(x, y, 2, PANE_Y(ITEM), 92, H_PANE)) { if (now.hand[ITEM].id) choose(ITEM, -1); }
             else if (in(x, y, 2, PANE_Y(TOOL), 49, H_PANE)) { for_x = false; shown_thing.id = 0; changed++; }
             else if (in(x, y, 51, PANE_Y(TOOL), 43, H_PANE)) {
-                if (for_x && second) { set_second(-1); say("X ficou sem ferramenta"); }
-                else { for_x = !for_x; if (for_x) say("Toque na ferramenta que vai para o X"); else changed++; }
+                if (for_x && second) { set_second(-1); say(T(x_no_tool)); }
+                else { for_x = !for_x; if (for_x) say(T(x_tap_tool)); else changed++; }
             }
         }
     } else if (held && lists[l].n && !asking && y0 >= lists[l].top && y0 < lists[l].top + lists[l].h) {     /* drag the list */
@@ -759,11 +759,11 @@ static void pressed(u32 k) {                        /* only while paused */
 
 /* ------------------------------------------------------------------ the pause */
 static void pause_game(int at) {
-    if (now.in_game + 4 < clock_now || job.step || duo.on || notebook || fmap) { say("Agora não dá para pausar"); return; }
+    if (now.in_game + 4 < clock_now || job.step || duo.on || notebook || fmap) { say(T(cant_pause_now)); return; }
     if (at >= 0) open_page(at);
     memset(&plan, 0, sizeof plan);
     paused = true;
-    say(page == BAG ? "Y: usar no Y   X: usar no X   L e R: páginas   B: voltar" : "L e R: páginas    A: escolher    B: voltar");
+    say(page == BAG ? T(pause_keys_bag) : T(pause_keys));
 }
 
 static void resume(void) {
@@ -778,7 +778,7 @@ static void resume(void) {
 }
 
 static void open_notebook(void) {
-    if (!paused && now.in_game + 4 < clock_now) { say("Agora não dá para abrir"); return; }
+    if (!paused && now.in_game + 4 < clock_now) { say(T(cant_open_now)); return; }
     if (paused) resume();
     notebook = NB_OPENING;
     notebook_until = clock_now + 40;
@@ -786,8 +786,8 @@ static void open_notebook(void) {
 }
 
 static void open_fmap(void) {
-    if (!paused && now.in_game + 4 < clock_now) { say("Agora não dá para abrir"); return; }
-    if (s16_at(AREA) != 1) { say("O mapa só abre na fazenda, fora de casa"); return; }
+    if (!paused && now.in_game + 4 < clock_now) { say(T(cant_open_now)); return; }
+    if (s16_at(AREA) != 1) { say(T(map_only_farm)); return; }
     if (paused) resume();
     fmap_back = false;
     fmap = FM_SELECT;
@@ -805,17 +805,17 @@ static uint16_t run_fmap(uint16_t pad) {
         pad = 0;
         if (on) fmap = FM_START;
         else if (f & MENU_OPEN) { fmap = FM_START; fmap_until = clock_now + 90; }
-        else if (clock_now > fmap_until && !(f & MENU_BUSY)) { fmap = FM_OFF; gpu_thread_view(0, false, false); say("Não deu para abrir o mapa"); }
+        else if (clock_now > fmap_until && !(f & MENU_BUSY)) { fmap = FM_OFF; gpu_thread_view(0, false, false); say(T(map_failed)); }
         else if (!(f & MENU_BUSY)) pad = clock_now & 4 ? PAD_SELECT : 0;
     } else if (fmap == FM_START) {
         pad = 0;
-        if (on && MEM_R16(FMAP_STEP) == 2) { fmap = FM_OPEN; below_button = "Voltar"; gpu_thread_view(16, true, true); changed++; }
+        if (on && MEM_R16(FMAP_STEP) == 2) { fmap = FM_OPEN; below_button = T(back); gpu_thread_view(16, true, true); changed++; }
         else if (on) {}
         else if (clock_now > fmap_until) { fmap = FM_LEAVE; fmap_until = clock_now + 90; }
         else if (f & MENU_OPEN) pad = clock_now & 4 ? PAD_START : 0;
     } else if (fmap == FM_LEAVE) {                  /* the world map opened, the farm's did not: close it */
         pad = 0;
-        if (!(f & (MENU_OPEN | MENU_BUSY)) || clock_now > fmap_until) { fmap = FM_OFF; gpu_thread_view(0, false, false); say("Não deu para abrir o mapa"); }
+        if (!(f & (MENU_OPEN | MENU_BUSY)) || clock_now > fmap_until) { fmap = FM_OFF; gpu_thread_view(0, false, false); say(T(map_failed)); }
         else if (f & MENU_OPEN) pad = clock_now & 4 ? PAD_CIRCLE : 0;
     } else if (fmap == FM_OPEN && !on) {
         below_button = NULL;
@@ -871,13 +871,13 @@ static void state_tap(int s, bool load) {
     char info[48];
     bool full = savestate_slot_info(s, info, sizeof info);
     if (state_waiting) return;
-    if (load && !full) { say("Esse estado está vazio"); return; }
-    if (savestate_writing()) { say("Ainda salvando, espere um pouco"); return; }
+    if (load && !full) { say(T(state_empty_now)); return; }
+    if (savestate_writing()) { say(T(still_saving)); return; }
     if ((load || full) && (state_armed != s * 2 + load || clock_now > state_armed_until)) {   /* the second touch does it */
         state_armed = s * 2 + load;
         state_armed_until = clock_now + 240;
         state_sel = s;
-        say(load ? "Toque de novo em Carregar: o jogo volta a esse ponto" : "Toque de novo em Salvar: o estado antigo é apagado");
+        say(load ? T(tap_again_load) : T(tap_again_save));
         return;
     }
     state_armed = -1;
@@ -891,17 +891,17 @@ static void state_tap(int s, bool load) {
     state_paused = paused;
     state_serial = before;
     state_tick = svcGetSystemTick();
-    say(load ? "Carregando..." : "Salvando...");
+    say(load ? T(loading) : T(saving));
     if (paused) { pause_dark = 16; resume(); }                 /* the game's next frame does it; the screen stays dark */
 }
 
 static void state_said(int st, int s) {
-    static const char *const what[] = { [SS_SAVED] = "Estado %d salvo", [SS_LOADED] = "Estado %d carregado",
-        [SS_EMPTY] = "O estado %d está vazio", [SS_BUSY] = "Agora não: o jogo está usando o cartão de memória",
-        [SS_TIMEOUT] = "O jogo não deixou agora, tente de novo", [SS_OTHER] = "O estado %d é de outra versão",
-        [SS_ERROR] = "Não consegui usar o cartão SD" };
+    static const char *const what[] = { [SS_SAVED] = T(state_saved), [SS_LOADED] = T(state_loaded),
+        [SS_EMPTY] = T(state_empty), [SS_BUSY] = T(state_busy),
+        [SS_TIMEOUT] = T(state_timeout), [SS_OTHER] = T(state_other),
+        [SS_ERROR] = T(state_sd_error) };
     char t[64];
-    snprintf(t, sizeof t, st >= 0 && st < (int)COUNT(what) && what[st] ? what[st] : "Não deu certo (%d)", st >= 0 && st < (int)COUNT(what) && what[st] ? s + 1 : st);
+    snprintf(t, sizeof t, st >= 0 && st < (int)COUNT(what) && what[st] ? what[st] : T(state_failed), st >= 0 && st < (int)COUNT(what) && what[st] ? s + 1 : st);
     say(t);
     snprintf(state_msg, sizeof state_msg, "%s", t);
 }
@@ -1177,18 +1177,18 @@ static void ui_tick(void) {
     if (!paused && shown_thing.id && tick - shown_at >= shown_for) { shown_thing.id = 0; changed++; }
     if (asking && backup > 1) {
         if (backup == 2) set_patch(asking);
-        else say("Não consegui copiar o save: nada mudou");
+        else say(T(save_copy_failed));
         asking = NULL;
         backup = 0;
         changed++;
     }
     int found = taste_news();
     if (found) {                                    /* (the one who got it: the sprites think alike) */
-        static const char *const thinks[5] = { "ama", "gosta", "acha normal", "não gosta", "odeia" };
+        static const char *const thinks[5] = { T(think_love), T(think_like), T(think_neutral), T(think_dislike), T(think_hate) };
         char t[64];
         int who = found >> 8 & 255, i = 0;
         while (i < COUNT(people) && people[i].id != who) i++;
-        snprintf(t, sizeof t, "Gosto descoberto! %s: %s", i < COUNT(people) ? people[i].name : "Duendes", thinks[found & 255]);
+        snprintf(t, sizeof t, T(taste_found), i < COUNT(people) ? people[i].name : T(elves), thinks[found & 255]);
         if (i < COUNT(people) || who == TASTE_SPRITES) say(t);
     }
     if (tick % 30 == 0) changed++;                  /* the time, who is where, a picture just loaded */
@@ -1249,7 +1249,7 @@ void ui_frame(int frame, bool held, int x, int y) {
         if (memcmp(&c, &now, sizeof c)) { now = c; changed++; }
     }
     follow_plan();
-    if (job.step && frame > job.until) { plan.on = false; give_up(job.step == STOW ? "Não dá para guardar este item agora" : "Não deu para trocar agora"); }
+    if (job.step && frame > job.until) { plan.on = false; give_up(job.step == STOW ? T(cant_store_now) : T(swap_failed)); }
     ui_tick();
     finger.held = held; finger.x = x; finger.y = y;
     if (!notebook && !fmap) touch(held, x, y);
@@ -1399,11 +1399,11 @@ static void header(const Carried *c) {
         char t[40];
         art_icon(6, 2, icon[season].x, 0, 0, icon[season].y);
         const char *week = weekdays[day >= 0 && day < 7 ? day : 0];
-        snprintf(t, sizeof t, "%d de %s. %s Ano %d", s16_at(TIME + 4) + 1, seasons[season], week, s16_at(TIME) + 1);
+        snprintf(t, sizeof t, T(date), s16_at(TIME + 4) + 1, seasons[season], week, s16_at(TIME) + 1);
         art_text(22, 3, 1, LEFT, INK, 0, t);
         int left = s16_at(STAMINA), most = s16_at(STAMINA + 2);
         if (c->basket >= 0) {                       /* it is carried: how full, on every page */
-            snprintf(t, sizeof t, "Cesta %d/%d", c->basket, BASKET_MOST);
+            snprintf(t, sizeof t, T(basket_count), c->basket, BASKET_MOST);
             art_text(110, 14, 1, RIGHT, c->basket >= BASKET_MOST ? RED : INK, 0, t);
         }
         draw_bar(6, 17, c->basket >= 0 ? 35 : 90, 7, left, most, left * 4 < most ? RED : left * 2 < most ? RGB(236, 160, 30) : RGB(96, 180, 50));
@@ -1514,7 +1514,7 @@ static void draw_use(const Thing *t, int x, int y, int align) {
     int use = t->id ? tool_use(t->id) : -1;
     char s[12];
     if (use == -1) return;
-    if (use == -2) snprintf(s, sizeof s, "máx");
+    if (use == -2) snprintf(s, sizeof s, T(max));
     else snprintf(s, sizeof s, "%d%%", use);
     art_text(x, y, 1, align, use == -2 || use >= 100 ? GREEN : SOFT, 0, s);
 }
@@ -1547,7 +1547,7 @@ static void page_bag(const Carried *c) {
         int y = PANE_Y(kind);
         draw_window(2, y, 93, H_PANE);
         draw_window(95, y, 223, H_PANE);
-        art_text(8, y + 3, 1, LEFT, INK, 84, kind == TOOL ? "Ferramentas" : c->hand[ITEM].id ? "Na mão" : "Mochila");
+        art_text(8, y + 3, 1, LEFT, INK, 84, kind == TOOL ? T(tools) : c->hand[ITEM].id ? T(in_hand) : T(bag));
         if (kind == TOOL) {
             draw_thing(&c->hand[TOOL], HAND_X(0), HAND_Y(TOOL), true);
             draw_thing(&x_tool, HAND_X(1), HAND_Y(TOOL), true);
@@ -1559,7 +1559,7 @@ static void page_bag(const Carried *c) {
         } else {
             bool loose = c->hand[ITEM].id && !goes_in_bag(c->hand[ITEM].id);        /* (no place drawn round it) */
             draw_thing(&c->hand[ITEM], ITEM_X, HAND_Y(ITEM), loose ? 2 : 1);
-            if (loose && c->hand[ITEM].id != BASKET) art_text(48, HAND_Y(ITEM) + SLOT + 3, 1, CENTER, SOFT, 88, "Não se guarda");
+            if (loose && c->hand[ITEM].id != BASKET) art_text(48, HAND_Y(ITEM) + SLOT + 3, 1, CENTER, SOFT, 88, T(not_storable));
             if (c->hand[ITEM].id == BASKET) {
                 char n[12];
                 snprintf(n, sizeof n, "%d/%d", c->basket, BASKET_MOST);
@@ -1586,7 +1586,7 @@ static void page_bag(const Carried *c) {
                 snprintf(n, sizeof n, "%d", use);
                 art_text(SLOT_X(i) + SLOT + 11, SLOT_Y(kind, i) + 6, 1, CENTER, ink, 0, n);
                 art_text(SLOT_X(i) + SLOT + 11, SLOT_Y(kind, i) + 17, 1, CENTER, ink, 0, "%");
-            } else if (use == -2) art_text(SLOT_X(i) + SLOT + 11, SLOT_Y(kind, i) + 11, 1, CENTER, GREEN, 0, "máx");
+            } else if (use == -2) art_text(SLOT_X(i) + SLOT + 11, SLOT_Y(kind, i) + 11, 1, CENTER, GREEN, 0, T(max));
         }
         if (!paused || bag_sel.kind != kind) continue;
         if (bag_sel.col > 1) {
@@ -1606,25 +1606,25 @@ static void page_bag(const Carried *c) {
         if (i < 8) { about_it = c->bag[k][i]; break; }
     }
     draw_window(2, Y_TEXT, 316, Y_TABS - Y_TEXT);
-    if (!about_it.id) { art_text(8, Y_TEXT + 3, 1, LEFT, SOFT, 300, "Lugar vazio"); return; }
+    if (!about_it.id) { art_text(8, Y_TEXT + 3, 1, LEFT, SOFT, 300, T(empty_place)); return; }
     const Known *k = about(about_it.id);
     int use = tool_use(about_it.id);
     art_text(8, Y_TEXT + 2, 1, LEFT, INK, 160, k->name);
     if (IS_CAN(about_it.id)) {
         char t[60];
-        snprintf(t, sizeof t, use >= 100 ? "Água %d de %d. Dá para melhorar" : use >= 0 ? "Água %d de %d. Uso %d%%" : "Água %d de %d", about_it.n, WATER_MOST, use);
+        snprintf(t, sizeof t, use >= 100 ? T(water_upgrade) : use >= 0 ? T(water_use) : T(water), about_it.n, WATER_MOST, use);
         art_text(312, Y_TEXT + 2, 1, RIGHT, about_it.n > WATER_MOST / 5 ? WATER : RED, 0, t);
     } else if (use >= 0) {
         char t[60];
-        snprintf(t, sizeof t, use >= 100 ? "Uso %d%%: já dá para melhorar" : "Uso %d%% para a próxima melhoria", use);
+        snprintf(t, sizeof t, use >= 100 ? T(use_upgrade) : T(use_next), use);
         art_text(312, Y_TEXT + 2, 1, RIGHT, use >= 100 ? GREEN : SOFT, 0, t);
-    } else if (use == -2) art_text(312, Y_TEXT + 2, 1, RIGHT, GREEN, 0, "É a melhor que existe");
+    } else if (use == -2) art_text(312, Y_TEXT + 2, 1, RIGHT, GREEN, 0, T(best_tool));
     else if (about_it.id == BASKET) {
         char t[60];
         int have = s16_at(BASKET_N);
-        if (have >= BASKET_MOST) snprintf(t, sizeof t, "Cheia: leve para a caixa de venda");
-        else if (!have) snprintf(t, sizeof t, "Vazia: cabem %d", BASKET_MOST);
-        else snprintf(t, sizeof t, "%d de %d: cabem mais %d", have, BASKET_MOST, BASKET_MOST - have);
+        if (have >= BASKET_MOST) snprintf(t, sizeof t, T(basket_full));
+        else if (!have) snprintf(t, sizeof t, T(basket_empty), BASKET_MOST);
+        else snprintf(t, sizeof t, T(basket_some), have, BASKET_MOST, BASKET_MOST - have);
         art_text(312, Y_TEXT + 2, 1, RIGHT, basket_colour(have), 0, t);
     }
     int lines = draw_lines(8, 0, 302, 999, 0, SOFT, k->text), turns = (lines + 1) / 2;
@@ -1663,7 +1663,7 @@ static void page_map(void) {
     if (n[PLACES] || mine == ROAD) {                /* on the way somewhere */
         int show = n[PLACES] > 4 ? 4 : n[PLACES], x = 6, w = 10 + (show + (mine == ROAD)) * 26;
         draw_window(2, H_HEAD + 2, w > 60 ? w : 60, 42);
-        art_text(8, H_HEAD + 5, 1, LEFT, SOFT, 0, "Na rua");
+        art_text(8, H_HEAD + 5, 1, LEFT, SOFT, 0, T(on_road));
         if (mine == ROAD) { MENU_ICON(x, H_HEAD + 17, 96, 71); x += 26; }
         for (int k = 0; k < show; k++, x += 26) draw_head(who[PLACES][(turn * (n[PLACES] > 4) + k) % n[PLACES]], x, H_HEAD + 17);
     }
@@ -1671,7 +1671,7 @@ static void page_map(void) {
         int p = place_sel, y = places[p].y > 88 ? H_HEAD + 2 : Y_TABS - 60;
         draw_window(2, y, 316, 58);
         art_text(10, y + 5, 1, LEFT, INK, 200, places[p].name);
-        if (!n[p]) art_text(10, y + 28, 1, LEFT, SOFT, 0, p == mine ? "Só você" : "Ninguém aqui agora");
+        if (!n[p]) art_text(10, y + 28, 1, LEFT, SOFT, 0, p == mine ? T(only_you) : T(nobody_here));
         for (int k = 0; k < n[p] && k < 8; k++) {
             draw_head(who[p][k], 14 + k * 38, y + 17);
             art_text(26 + k * 38, y + 43, 1, CENTER, INK, 37, people[who[p][k]].name);
@@ -1708,7 +1708,7 @@ unsigned animal_cares(uint32_t rec);                /* runtime/marks.c */
 #define HORSE_REC 0x80075AD4u
 #define HERD 0x800749F4u
 #define HENS 0x800742ECu
-static const char *const cares_pt[5] = { "Conversa", "Escova", "Ordenha", "Tosa", "Comida" };
+static const char *const cares[5] = { T(care_talk), T(care_brush), T(care_milk), T(care_shear), T(care_feed) };
 
 static int animals(u32 rec[32]) {
     int n = 0;
@@ -1723,12 +1723,12 @@ static int animals(u32 rec[32]) {
 static const char *beast_kind(u32 rec, int *u, int *v) {
     int kind = MEM_R16(rec);
     *u = 96; *v = 109;
-    if (rec == DOG_REC) return "Cachorro";
-    if (rec == HORSE_REC) { *u = 96; *v = 47; return kind == 351 ? "Cavalo" : "Potro"; }
-    if (rec >= HENS && rec < HENS + 10 * 180) { *u = kind == 266 ? 216 : 192; *v = kind == 266 ? 140 : 47; return kind == 266 ? "Pintinho" : "Galinha"; }
-    if (kind >= 356 && kind <= 358) { *u = 48; *v = 0; return kind == 356 ? "Cordeiro" : "Ovelha"; }
+    if (rec == DOG_REC) return T(dog);
+    if (rec == HORSE_REC) { *u = 96; *v = 47; return kind == 351 ? T(horse) : T(foal); }
+    if (rec >= HENS && rec < HENS + 10 * 180) { *u = kind == 266 ? 216 : 192; *v = kind == 266 ? 140 : 47; return kind == 266 ? T(chick) : T(hen); }
+    if (kind >= 356 && kind <= 358) { *u = 48; *v = 0; return kind == 356 ? T(lamb) : T(sheep); }
     *u = 72; *v = 47;
-    return kind == 352 ? "Bezerro" : kind == 353 ? "Novilha" : "Vaca";
+    return kind == 352 ? T(calf) : kind == 353 ? T(heifer) : T(cow);
 }
 
 /* the cares that count for it today (bit 0 talk, 1 brush, 2 milk, 3 shear, 4 feed) and those already done */
@@ -1751,18 +1751,18 @@ static unsigned beast_cares(u32 rec, unsigned *done) {
 
 static const char *beast_place(u32 rec) {
     int a = s16_at(rec + 48);
-    if (rec == DOG_REC || rec == HORSE_REC) return a == 1 ? "Na fazenda" : a == 0 ? "Em casa" : "Por aí";
-    return a == 5 ? "No celeiro" : a == 4 ? "No galinheiro" : a == 1 ? "Solto no pasto" : "Fora";
+    if (rec == DOG_REC || rec == HORSE_REC) return a == 1 ? T(where_farm) : a == 0 ? T(where_home) : T(where_around);
+    return a == 5 ? T(where_barn) : a == 4 ? T(where_coop) : a == 1 ? T(where_pasture) : T(where_out);
 }
 
 static void care_chips(int x, int y, unsigned all, unsigned done) {
     for (int k = 0; k < 5; k++) {
         if (!(all >> k & 1)) continue;
         bool ok = done >> k & 1;
-        int w = (int)strlen(cares_pt[k]) * 7 + 18;
+        int w = (int)strlen(cares[k]) * 7 + 18;
         draw_box(x, y, w, 15, 5, ok ? RGB(200, 228, 170) : RGB(250, 206, 190));
         art_text(x + 5, y + 2, 1, LEFT, ok ? GREEN : RED, w, ok ? "+" : "!");
-        art_text(x + 13, y + 2, 1, LEFT, ok ? GREEN : RED, w, cares_pt[k]);
+        art_text(x + 13, y + 2, 1, LEFT, ok ? GREEN : RED, w, cares[k]);
         x += w + 4;
     }
 }
@@ -1773,51 +1773,51 @@ static void beast_card(u32 rec) {
     const char *kind = beast_kind(rec, &u, &v);
     u16 g[8];
     for (u32 k = 0; k < 8; k++) g[k] = (u16)MEM_R16(rec + 4 + k * 2);
-    if (!plain(g, 8, name, sizeof name)) snprintf(name, sizeof name, "Sem nome");
+    if (!plain(g, 8, name, sizeof name)) snprintf(name, sizeof name, T(no_name));
     draw_window(2, H_HEAD + 1, 316, H_PAGE - 2);
     MENU_ICON(8, H_HEAD + 6, u, v);
     art_text(38, H_HEAD + 6, 1, LEFT, INK, 150, name);
     art_text(38, H_HEAD + 19, 1, LEFT, SOFT, 150, kind);
     draw_well(X_BACK, H_HEAD + 5, 64, 20, WELL);
-    art_text(X_BACK + 32, H_HEAD + 9, 1, CENTER, INK, 60, "Voltar");
+    art_text(X_BACK + 32, H_HEAD + 9, 1, CENTER, INK, 60, T(back));
     int y = H_HEAD + 38;
     aff = aff < 0 ? 0 : aff > 255 ? 255 : aff;
     draw_hearts(10, y + 2, aff);
-    if (aff >= 250) snprintf(t, sizeof t, "Afeto %d de 255: corações cheios", aff);
-    else snprintf(t, sizeof t, "Afeto %d de 255: faltam %d para %d coraç%s", aff, (aff / 25 + 1) * 25 - aff, aff / 25 + 1, aff < 25 ? "ão" : "ões");
+    if (aff >= 250) snprintf(t, sizeof t, T(affection_full), aff);
+    else snprintf(t, sizeof t, aff < 25 ? T(affection_need_one) : T(affection_need_many), aff, (aff / 25 + 1) * 25 - aff, aff / 25 + 1);
     art_text(10, y + 14, 1, LEFT, INK, 300, t);
     y += 32;
-    art_text(10, y, 1, LEFT, SOFT, 0, "Onde está");
+    art_text(10, y, 1, LEFT, SOFT, 0, T(where_is));
     art_text(100, y, 1, LEFT, INK, 210, beast_place(rec));
     y += 16;
-    art_text(10, y, 1, LEFT, SOFT, 0, "Estado");
+    art_text(10, y, 1, LEFT, SOFT, 0, T(condition));
     bool herd = rec >= HERD && rec < HERD + 20 * 184;
     int sick = herd ? s16_at(rec + 174) : 0, young = herd ? s16_at(rec + 178) : 0;
-    if (sick > 0) snprintf(t, sizeof t, "Doente há %d dia%s: dê o remédio", sick, sick > 1 ? "s" : "");
-    else if (young > 0 && young < 21) snprintf(t, sizeof t, "Esperando filhote: nasce em %d dia%s", 21 - young, 21 - young > 1 ? "s" : "");
-    else snprintf(t, sizeof t, "Saudável");
+    if (sick > 0) snprintf(t, sizeof t, sick > 1 ? T(sick_many) : T(sick_one), sick);
+    else if (young > 0 && young < 21) snprintf(t, sizeof t, 21 - young > 1 ? T(young_many) : T(young_one), 21 - young);
+    else snprintf(t, sizeof t, T(healthy));
     art_text(100, y, 1, LEFT, sick > 0 ? RED : INK, 210, t);
     y += 16;
     if (herd && MEM_R16(rec) == 357) {
         int wool = s16_at(rec + 180);
-        art_text(10, y, 1, LEFT, SOFT, 0, "Lã");
-        if (wool >= 7) snprintf(t, sizeof t, "Pronta para tosar");
-        else snprintf(t, sizeof t, "Pronta em %d dia%s", 7 - wool, 7 - wool > 1 ? "s" : "");
+        art_text(10, y, 1, LEFT, SOFT, 0, T(wool));
+        if (wool >= 7) snprintf(t, sizeof t, T(wool_ready));
+        else snprintf(t, sizeof t, 7 - wool > 1 ? T(wool_in_many) : T(wool_in_one), 7 - wool);
         art_text(100, y, 1, LEFT, wool >= 7 ? GREEN : INK, 210, t);
         y += 16;
     }
     unsigned done, all = beast_cares(rec, &done);
-    art_text(10, y + 3, 1, LEFT, SOFT, 0, "Hoje");
+    art_text(10, y + 3, 1, LEFT, SOFT, 0, T(today));
     if (all) care_chips(100, y, all, done);
-    else art_text(100, y + 3, 1, LEFT, INK, 210, "Nada a fazer");
+    else art_text(100, y + 3, 1, LEFT, INK, 210, T(nothing_to_do));
     y += 22;
     const char *tip = NULL;
-    if (sick > 0) tip = "Remédio: na loja de animais. Doente não dá leite nem lã.";
-    else if (all & ~done & 1) tip = "Conversar todo dia é o que mais sobe o afeto.";
-    else if (all & ~done & 2) tip = "Use a escova: o afeto sobe e ele fica feliz.";
-    else if (all & ~done & 16) tip = "Ponha ração no comedouro do galinheiro.";
-    else if (herd && s16_at(rec + 48) == 1) tip = "Lembre de recolher ao celeiro se chover ou à noite.";
-    else if (!(all & ~done)) tip = "Tudo feito hoje. Amanhã tem mais!";
+    if (sick > 0) tip = T(tip_medicine);
+    else if (all & ~done & 1) tip = T(tip_talk);
+    else if (all & ~done & 2) tip = T(tip_brush);
+    else if (all & ~done & 16) tip = T(tip_feed);
+    else if (herd && s16_at(rec + 48) == 1) tip = T(tip_rain);
+    else if (!(all & ~done)) tip = T(tip_done);
     if (tip) art_text(10, y, 1, LEFT, SOFT, 300, tip);
 }
 
@@ -1832,7 +1832,7 @@ static void page_animals(void) {
         beast = 0;
     }
     draw_window(2, H_HEAD + 1, 316, H_PAGE - 2);
-    if (!n) { art_text(160, 110, 1, CENTER, SOFT, 0, "Você ainda não tem animais"); lists[ANIMALS].n = 0; return; }
+    if (!n) { art_text(160, 110, 1, CENTER, SOFT, 0, T(no_animals)); lists[ANIMALS].n = 0; return; }
     int herd = 0, hens = 0, out = 0, left = 0;
     for (int i = 0; i < n; i++) {
         unsigned done, all = beast_cares(rec[i], &done);
@@ -1844,21 +1844,21 @@ static void page_animals(void) {
     if (herd) {
         int f = s16_at(MATERIALS + 2), d = f / herd;
         MENU_ICON(x, y - 6, 168, 109);
-        snprintf(t, sizeof t, "Feno %d dia%s", d, d == 1 ? "" : "s");
+        snprintf(t, sizeof t, d == 1 ? T(hay_one) : T(hay_many), d);
         x += 26 + art_text(x + 26, y, 1, LEFT, d < 2 ? RED : INK, 90, t) + 8;
     }
     if (hens) {
         int f = s16_at(MATERIALS + 8), d = f / hens;
         MENU_ICON(x, y - 6, 48, 47);
-        snprintf(t, sizeof t, "Ração %d dia%s", d, d == 1 ? "" : "s");
+        snprintf(t, sizeof t, d == 1 ? T(feed_one) : T(feed_many), d);
         x += 26 + art_text(x + 26, y, 1, LEFT, d < 2 ? RED : INK, 90, t) + 8;
     }
-    if (left == 1) snprintf(t, sizeof t, "1 animal precisa de cuidado hoje");
-    else if (left) snprintf(t, sizeof t, "%d animais precisam de cuidado hoje", left);
-    else snprintf(t, sizeof t, "Todos cuidados hoje");
+    if (left == 1) snprintf(t, sizeof t, T(care_one));
+    else if (left) snprintf(t, sizeof t, T(care_many), left);
+    else snprintf(t, sizeof t, T(all_cared));
     art_text(10, y + 20, 1, LEFT, left ? RED : GREEN, 200, t);
     if (out) {
-        snprintf(t, sizeof t, out == 1 ? "1 solto no pasto" : "%d soltos no pasto", out);
+        snprintf(t, sizeof t, out == 1 ? T(out_one) : T(out_many), out);
         art_text(308, y + 20, 1, RIGHT, SOFT, 96, t);
     }
     draw_rect(8, H_HEAD + 44, 298, 1, SHUT);
@@ -1869,14 +1869,14 @@ static void page_animals(void) {
         char name[24];
         u16 g[8];
         for (u32 k = 0; k < 8; k++) g[k] = (u16)MEM_R16(rec[i] + 4 + k * 2);
-        if (!plain(g, 8, name, sizeof name)) snprintf(name, sizeof name, "Sem nome");
+        if (!plain(g, 8, name, sizeof name)) snprintf(name, sizeof name, T(no_name));
         MENU_ICON(8, yy + 6, u, v);
         int w = art_text(40, yy + 4, 1, LEFT, INK, 110, name);
         art_text(46 + w, yy + 4, 1, LEFT, SOFT, 150 - w, kind);
         draw_hearts(214, yy + 6, MEM_R16(rec[i] + 22));
         unsigned done, all = beast_cares(rec[i], &done);
         int sick = rec[i] >= HERD && rec[i] < HERD + 20 * 184 ? s16_at(rec[i] + 174) : 0;
-        if (sick > 0) art_text(40, yy + 21, 1, LEFT, RED, 260, "Doente: toque para ver");
+        if (sick > 0) art_text(40, yy + 21, 1, LEFT, RED, 260, T(sick_tap));
         else if (all) care_chips(40, yy + 19, all, done);
         draw_rect(8, yy + 39, 298, 1, SHUT);
         if (i == lists[ANIMALS].sel) cursor(4, yy, 304, 39);
@@ -1885,9 +1885,9 @@ static void page_animals(void) {
 }
 
 static const struct { const char *name; s16 u, v; } crops[17] = {
-    { "Nabo", 0, 23 }, { "Batata", 96, 130 }, { "Pepino", 24, 23 }, { "Morango", 0, 0 }, { "Repolho", 0, 71 }, { "Tomate", 120, 130 },
-    { "Milho", 72, 23 }, { "Cebola", 0, 109 }, { "Abóbora", 24, 0 }, { "Abacaxi", 120, 23 }, { "Berinjela", 216, 60 }, { "Cenoura", 96, 23 },
-    { "Batata-doce", 48, 23 }, { "Espinafre", 144, 23 }, { "Pimentão", 24, 109 }, { "Capim", 72, 0 }, { "Flores", -1, 0 },
+    { T(crop_turnip), 0, 23 }, { T(crop_potato), 96, 130 }, { T(crop_cucumber), 24, 23 }, { T(crop_strawberry), 0, 0 }, { T(crop_cabbage), 0, 71 }, { T(crop_tomato), 120, 130 },
+    { T(crop_corn), 72, 23 }, { T(crop_onion), 0, 109 }, { T(crop_pumpkin), 24, 0 }, { T(crop_pineapple), 120, 23 }, { T(crop_eggplant), 216, 60 }, { T(crop_carrot), 96, 23 },
+    { T(crop_sweet_potato), 48, 23 }, { T(crop_spinach), 144, 23 }, { T(crop_pepper), 24, 109 }, { T(crop_grass), 72, 0 }, { T(crop_flowers), -1, 0 },
 };
 
 /* what stands on a place of the field: its crop's number, or -1; ripe, watered */
@@ -1904,9 +1904,9 @@ static void page_crops(void) {
     char t[48];
     bool ripe = false, wet;
     draw_window(2, H_HEAD + 1, 190, H_PAGE - 2);
-    art_text(10, H_HEAD + 6, 1, LEFT, INK, 0, "Seu campo");
+    art_text(10, H_HEAD + 6, 1, LEFT, INK, 0, T(your_field));
     draw_window(104, H_HEAD + 3, 86, 20);
-    art_text(147, H_HEAD + 6, 1, CENTER, INK, 80, "Ver mapa");
+    art_text(147, H_HEAD + 6, 1, CENTER, INK, 80, T(see_map));
     draw_rect(6, H_HEAD + 21, 182, 102, SOFT);
     for (u32 i = 0; i < 45 * 25 + 49; i++) {        /* the field, then the hothouse */
         bool house = i >= 45 * 25;
@@ -1924,29 +1924,29 @@ static void page_crops(void) {
         else if (type >= 59 && type <= 64) draw_rect(px + 1, py + 1, 2, 2, RGB(130, 126, 120)); /* stones, wood */
     }
     int y = H_HEAD + 128;
-    if (!sum) art_text(10, y, 1, LEFT, SOFT, 176, "Nada plantado ainda");
+    if (!sum) art_text(10, y, 1, LEFT, SOFT, 176, T(nothing_planted));
     else {
-        snprintf(t, sizeof t, dry ? "%d para regar" : "Tudo regado", dry);
+        snprintf(t, sizeof t, dry ? T(to_water) : T(all_watered), dry);
         art_text(10, y, 1, LEFT, dry ? RED : GREEN, 88, t);
-        snprintf(t, sizeof t, "%d para colher", readies);
+        snprintf(t, sizeof t, T(to_harvest), readies);
         art_text(184, y, 1, RIGHT, readies ? RIPE : SOFT, 90, t);
     }
-    static const struct { u16 c; const char *s; } key[4] = { { RGB(96, 60, 32), "regado" }, { RGB(50, 140, 40), "crescendo" }, { RGB(250, 130, 20), "maduro" }, { RGB(130, 126, 120), "pedra, tronco" } };
+    static const struct { u16 c; const char *s; } key[4] = { { RGB(96, 60, 32), T(key_watered) }, { RGB(50, 140, 40), T(key_growing) }, { RGB(250, 130, 20), T(key_ripe) }, { RGB(130, 126, 120), T(key_rock) } };
     for (int i = 0; i < 4; i++) {
         draw_rect(10 + i % 2 * 80, y + 18 + i / 2 * 14, 8, 8, key[i].c);
         art_text(22 + i % 2 * 80, y + 17 + i / 2 * 14, 1, LEFT, SOFT, 0, key[i].s);
     }
     draw_window(194, H_HEAD + 1, 124, H_PAGE - 2);
     for (int k = 0; k < 17; k++) if (all[k]) seen[n++] = k;
-    if (!n) { MENU_ICON(244, 92, 72, 0); art_text(256, 122, 1, CENTER, SOFT, 116, "Plante algo!"); }
+    if (!n) { MENU_ICON(244, 92, 72, 0); art_text(256, 122, 1, CENTER, SOFT, 116, T(plant_something)); }
     for (int i = list_begin(CROPS, n, 34, H_HEAD + 3, Y_TABS - 3); i < n; i++) {
         int k = seen[i], ry = lists[CROPS].top + i * 34 - lists[CROPS].scroll;
         if (ry >= LIST_END(CROPS)) break;
         if (crops[k].u >= 0) MENU_ICON(198, ry + 4, crops[k].u, crops[k].v);
         else for (int a = 0; a < 5; a++) draw_box(205 + (a == 1 ? 6 : a == 3 ? -6 : 0), ry + 11 + (a == 0 ? -6 : a == 2 ? 6 : 0), 7, 7, 3, a == 4 ? RGB(250, 210, 60) : PINK);
         art_text(226, ry + 4, 1, LEFT, INK, 84, crops[k].name);
-        if (ready[k]) snprintf(t, sizeof t, "%d, %d maduros", all[k], ready[k]);
-        else snprintf(t, sizeof t, "%d plantados", all[k]);
+        if (ready[k]) snprintf(t, sizeof t, T(planted_ripe), all[k], ready[k]);
+        else snprintf(t, sizeof t, T(planted), all[k]);
         art_text(226, ry + 18, 1, LEFT, ready[k] ? RIPE : SOFT, 84, t);
         if (i == lists[CROPS].sel) cursor(196, ry, 114, 33);
     }
@@ -1982,8 +1982,8 @@ static Person person_at(int i) {
     return p;
 }
 static const char *whereabouts(const Person *p) {
-    if (p->elf) return p->place ? "Contratado" : "Duende";
-    return p->place >= 0 ? places[p->place].name : p->place == ROAD ? "Na rua" : "Fora da vila";
+    if (p->elf) return p->place ? T(hired) : T(elf);
+    return p->place >= 0 ? places[p->place].name : p->place == ROAD ? T(on_road) : T(out_of_town);
 }
 static void draw_face(int i, int x, int y) {
     if (i < COUNT(people)) { draw_head(i, x, y); return; }
@@ -2005,7 +2005,7 @@ static const char *item_name(int id) {              /* (read from the disc once)
 
 /* one of them: who it is, and what was found out of their tastes: pictures, a "?" for what was not */
 static void page_person(int i) {
-    static const char *const words[5] = { "Ama", "Gosta", "Normal", "Não gosta", "Odeia" };
+    static const char *const words[5] = { T(taste_love), T(taste_like), T(taste_neutral), T(taste_dislike), T(taste_hate) };
     static const u16 ink[5] = { RED, GREEN, INK, RIPE, SOFT };
     static u16 ids[5][TASTE_ITEMS];
     static u8 kinds[256];                           /* 1 known, 2 counted as not known */
@@ -2017,14 +2017,14 @@ static void page_person(int i) {
     art_text(38, H_HEAD + 10, 1, LEFT, INK, 56, p.name);
     draw_hearts(98, H_HEAD + 13, p.hearts);
     draw_well(X_BACK, H_HEAD + 5, 64, 20, WELL);
-    art_text(X_BACK + 32, H_HEAD + 9, 1, CENTER, INK, 60, "Voltar");
+    art_text(X_BACK + 32, H_HEAD + 9, 1, CENTER, INK, 60, T(back));
     bool today = p.day && p.season == s16_at(TIME + 2) && p.day == s16_at(TIME + 4) + 1;
-    if (today) snprintf(t, sizeof t, "Aniversário hoje!");
-    else if (p.day) snprintf(t, sizeof t, "Aniv. %d %s", p.day, season_short[p.season]);
+    if (today) snprintf(t, sizeof t, T(birthday_today));
+    else if (p.day) snprintf(t, sizeof t, T(birthday_on), p.day, season_short[p.season]);
     else t[0] = 0;
     art_text(10, H_HEAD + 32, 1, LEFT, today ? RED : SOFT, 98, t);
     art_text(112, H_HEAD + 32, 1, LEFT, SOFT, 122, whereabouts(&p));
-    art_text(308, H_HEAD + 32, 1, RIGHT, p.gave ? GREEN : SHUT, 0, p.gave ? "Presenteou" : "Presente");
+    art_text(308, H_HEAD + 32, 1, RIGHT, p.gave ? GREEN : SHUT, 0, p.gave ? T(gave) : T(gift));
 
     memset(kinds, 0, sizeof kinds);
     for (int id = 1; id < TASTE_ITEMS; id++) {
@@ -2068,8 +2068,8 @@ static void page_person(int i) {
     list_end(LIKES);
     int sel = liked_sel;
     if (sel && taste_known(p.id, sel)) art_text(10, Y_LIKES + 4, 1, LEFT, INK, 190, item_name(sel));
-    else art_text(10, Y_LIKES + 4, 1, LEFT, SOFT, 190, all ? "Toque em um item" : "Dê um presente para descobrir");
-    snprintf(t, sizeof t, all == 1 ? "%d descoberto" : "%d descobertos", all);
+    else art_text(10, Y_LIKES + 4, 1, LEFT, SOFT, 190, all ? T(tap_item) : T(give_to_find));
+    snprintf(t, sizeof t, all == 1 ? T(found_one) : T(found_many), all);
     art_text(308, Y_LIKES + 4, 1, RIGHT, SOFT, 0, t);
 }
 
@@ -2087,12 +2087,12 @@ static void page_people(void) {
         art_text(40, y + 8, 1, LEFT, INK, 54, p.name);
         draw_hearts(96, y + 10, p.hearts);
         art_text(306, y + 8, 1, RIGHT, SOFT, 116, whereabouts(&p));
-        if (!p.elf) art_text(40, y + 23, 1, LEFT, p.talked ? GREEN : SHUT, 0, p.talked ? "Conversou" : "Conversar");
-        art_text(112, y + 23, 1, LEFT, p.gave ? GREEN : SHUT, 0, p.gave ? "Presenteou" : "Presente");
+        if (!p.elf) art_text(40, y + 23, 1, LEFT, p.talked ? GREEN : SHUT, 0, p.talked ? T(talked) : T(talk));
+        art_text(112, y + 23, 1, LEFT, p.gave ? GREEN : SHUT, 0, p.gave ? T(gave) : T(gift));
         if (p.day) {
             bool today = p.season == s16_at(TIME + 2) && p.day == s16_at(TIME + 4) + 1;
-            if (today) snprintf(t, sizeof t, "Aniversário hoje!");
-            else snprintf(t, sizeof t, "Aniv. %d %s", p.day, season_short[p.season]);
+            if (today) snprintf(t, sizeof t, T(birthday_today));
+            else snprintf(t, sizeof t, T(birthday_on), p.day, season_short[p.season]);
             art_text(306, y + 23, 1, RIGHT, today ? RED : SOFT, 116, t);
         }
         draw_rect(8, y + 41, 298, 1, SHUT);
@@ -2103,12 +2103,12 @@ static void page_people(void) {
 
 /* the town's days (80126F8C), by the translation's names */
 static const struct { u8 season, day; const char *name, *place; } events[18] = {
-    { 0, 1, "Festa de Ano-Novo", "Praça" }, { 0, 8, "Festival da Deusa", "Praça" }, { 0, 14, "Dia dos cookies", "Dê às garotas" },
-    { 0, 18, "Corrida de Cavalos", "Praça" }, { 0, 22, "Festival de Culinária", "Praça" }, { 1, 1, "Abertura da Praia", "Praia" },
-    { 1, 7, "Festival das Galinhas", "Praça" }, { 1, 12, "Festival do Tomate", "Praça" }, { 1, 20, "Festival das Vacas", "Rancho Yodel" },
-    { 1, 24, "Queima de Fogos", "Praia, à noite" }, { 2, 3, "Festival de Música", "Igreja, à noite" }, { 2, 9, "Festival da Colheita", "Praça" },
-    { 2, 13, "Noite da Lua", "À noite" }, { 2, 21, "Festival das Ovelhas", "Rancho Yodel" }, { 3, 10, "Corrida de Cães", "Praça" },
-    { 3, 14, "Dia do chocolate", "As garotas dão" }, { 3, 24, "Noite Estrelada", "Nas casas" }, { 3, 30, "Véspera de Ano-Novo", "Topo, à noite" },
+    { 0, 1, T(fest_new_year), T(at_square) }, { 0, 8, T(fest_goddess), T(at_square) }, { 0, 14, T(fest_cookies), T(at_give_girls) },
+    { 0, 18, T(fest_horse), T(at_square) }, { 0, 22, T(fest_cooking), T(at_square) }, { 1, 1, T(fest_beach), T(place_beach) },
+    { 1, 7, T(fest_chicken), T(at_square) }, { 1, 12, T(fest_tomato), T(at_square) }, { 1, 20, T(fest_cow), T(place_yodel) },
+    { 1, 24, T(fest_fireworks), T(at_beach_night) }, { 2, 3, T(fest_music), T(at_church_night) }, { 2, 9, T(fest_harvest), T(at_square) },
+    { 2, 13, T(fest_moon), T(at_night) }, { 2, 21, T(fest_sheep), T(place_yodel) }, { 3, 10, T(fest_dog), T(at_square) },
+    { 3, 14, T(fest_chocolate), T(at_girls_give) }, { 3, 24, T(fest_starry), T(at_homes) }, { 3, 30, T(fest_new_year_eve), T(at_top_night) },
 };
 
 #define FARMER_NAME PLAYER              /* 9 of the game's letters */
@@ -2123,11 +2123,11 @@ static void page_farm(void) {
     MENU_ICON(10, H_HEAD + 8, 96, 71);
     u16 g[9];
     for (u32 i = 0; i < 9; i++) g[i] = (u16)MEM_R16(FARMER_NAME + i * 2);
-    if (!plain(g, 9, t, sizeof t)) snprintf(t, sizeof t, "Você");
+    if (!plain(g, 9, t, sizeof t)) snprintf(t, sizeof t, T(you));
     art_text(42, H_HEAD + 15, 1, LEFT, INK, 90, t);
     int berries = s16_at(POWER_BERRIES), all = 10 + !!(MEM_R32(BERRY_FLAGS) & 0x200);
     berries = berries < 0 ? 0 : berries > 10 ? 10 : berries;
-    art_text(10, H_HEAD + 37, 1, LEFT, SOFT, 0, "Frutas secretas");
+    art_text(10, H_HEAD + 37, 1, LEFT, SOFT, 0, T(secret_fruits));
     snprintf(t, sizeof t, berries < 10 ? "%d/10" : "%d", berries);       /* ("10/10" has no room) */
     art_text(128, H_HEAD + 37, 1, RIGHT, berries == 10 ? GREEN : INK, 0, t);
     for (int i = 0; i < all; i++) {                 /* the 11th: the Mystic Berry, only once it was eaten */
@@ -2136,14 +2136,14 @@ static void page_farm(void) {
         else if (i < berries) MENU_ICON(x, H_HEAD + 51, 248, 148);
         else { draw_box(x + 1, H_HEAD + 52, 6, 6, 3, SHUT); }
     }
-    art_text(10, H_HEAD + 66, 1, LEFT, SOFT, 0, "Energia");
+    art_text(10, H_HEAD + 66, 1, LEFT, SOFT, 0, T(stamina));
     draw_bar(64, H_HEAD + 67, 64, 9, s16_at(STAMINA), s16_at(STAMINA + 2), RGB(96, 180, 50));
-    art_text(10, H_HEAD + 82, 1, LEFT, SOFT, 0, "Cansaço");
+    art_text(10, H_HEAD + 82, 1, LEFT, SOFT, 0, T(fatigue));
     draw_bar(64, H_HEAD + 83, 64, 9, s16_at(STAMINA + 4), 100, RGB(230, 120, 40));
     MENU_ICON(10, H_HEAD + 100, 120, 0);
     snprintf(t, sizeof t, "%lu G", (unsigned long)MEM_R32(MONEY));
     art_text(42, H_HEAD + 108, 1, LEFT, INK, 0, t);
-    art_text(144, H_HEAD + 5, 1, LEFT, INK, 170, "Próximos dias");
+    art_text(144, H_HEAD + 5, 1, LEFT, INK, 170, T(next_days));
     static struct { int when, person, event; } next[BORN + COUNT(events)];
     int n = 0;
     for (int i = 0; i < BORN + COUNT(events); i++) {               /* in order, over the year ahead */
@@ -2166,7 +2166,7 @@ static void page_farm(void) {
                 int who = next[i].person;
                 draw_face(who, 142, y + 1);
                 art_text(170, y + 1, 1, LEFT, INK, 136, who < COUNT(people) ? people[who].name : elves[who - COUNT(people)].name);
-                snprintf(t, sizeof t, "Aniversário");
+                snprintf(t, sizeof t, T(birthday));
             } else {
                 draw_box(142, y + 1, 24, 23, 3, SOFT);                      /* a calendar's leaf */
                 draw_box(143, y + 2, 22, 21, 2, PALE);
@@ -2177,8 +2177,8 @@ static void page_farm(void) {
                 snprintf(t, sizeof t, "%s", events[next[i].event].place);
             }
             art_text(170, y + 13, 1, LEFT, SOFT, 80, t);
-            if (!next[i].when) snprintf(t, sizeof t, "hoje!");
-            else if (next[i].when == 1) snprintf(t, sizeof t, "amanhã");
+            if (!next[i].when) snprintf(t, sizeof t, T(today_excl));
+            else if (next[i].when == 1) snprintf(t, sizeof t, T(tomorrow));
             else snprintf(t, sizeof t, "%d %s", day, season_short[season & 3]);
             art_text(306, y + 13, 1, RIGHT, next[i].when < 2 ? RED : SOFT, 0, t);
             draw_rect(142, y + 26, 164, 1, SHUT);
@@ -2187,7 +2187,7 @@ static void page_farm(void) {
     }
     list_end(FARM);
     draw_window(138, H_HEAD + 1, 180, 18);          /* (over a row scrolled half out) */
-    art_text(144, H_HEAD + 5, 1, LEFT, INK, 170, "Próximos dias");
+    art_text(144, H_HEAD + 5, 1, LEFT, INK, 170, T(next_days));
     art_ground(138, Y_BOOK - 3, 182, Y_TABS - Y_BOOK + 3);
     draw_window(10, Y_BOOK, 208, 34);               /* what is in store: the game's own counts */
     static const struct { u8 at, u, v, dx, dy; } store[4] = {   /* lumber, fodder, chicken feed, fish food */
@@ -2200,7 +2200,7 @@ static void page_farm(void) {
     }
     draw_window(222, Y_BOOK, 88, 34);
     MENU_ICON(228, Y_BOOK + 5, 96, 0);
-    art_text(282, Y_BOOK + 12, 1, CENTER, INK, 54, "Caderno");
+    art_text(282, Y_BOOK + 12, 1, CENTER, INK, 54, T(notebook));
     cursor(220, Y_BOOK - 2, 92, 38);
 }
 
@@ -2216,20 +2216,20 @@ static void page_states(void) {
         char info[48], t[24];
         int y = Y_SETS + 4 + i * 37;
         bool full = savestate_slot_info(i, info, sizeof info);
-        snprintf(t, sizeof t, "Estado %d", i + 1);
+        snprintf(t, sizeof t, T(state_n), i + 1);
         art_text(10, y + 5, 1, LEFT, INK, 150, t);
-        art_text(10, y + 20, 1, LEFT, SOFT, 150, full ? info : "vazio");
+        art_text(10, y + 20, 1, LEFT, SOFT, 150, full ? info : T(empty));
         draw_window(166, y + 4, 68, 28);
-        art_text(200, y + 11, 1, CENTER, state_armed == i * 2 ? RED : GREEN, 64, "Salvar");
+        art_text(200, y + 11, 1, CENTER, state_armed == i * 2 ? RED : GREEN, 64, T(save));
         draw_window(238, y + 4, 74, 28);
-        art_text(275, y + 11, 1, CENTER, state_armed == i * 2 + 1 ? RED : full ? INK : SOFT, 70, "Carregar");
+        art_text(275, y + 11, 1, CENTER, state_armed == i * 2 + 1 ? RED : full ? INK : SOFT, 70, T(load));
         draw_rect(8, y + 36, 300, 1, SHUT);
         if (i == state_sel && paused) cursor(4, y, 306, 36);
     }
 }
 
 static void page_settings(void) {
-    static const char *const name[GROUPS] = { "Conforto", "Jogo", "Trapaças", "Estados", "Sistema" };
+    static const char *const name[GROUPS] = { T(grp_comfort), T(grp_game), T(grp_cheats), T(grp_states), T(grp_system) };
     draw_window(2, Y_SETS, 316, Y_TABS - Y_SETS - 1);
     if (group < 3) {
         int n = groups[group].n;
@@ -2256,7 +2256,7 @@ static void page_settings(void) {
         lists[SETTINGS].n = 0;
         for (int i = 0; i < 6; i++) art_text(12, Y_SETS + 8 + i * 16, 1, LEFT, i ? SOFT : INK, 296, meter[i]);
         draw_window(8, 166, 304, 36);
-        art_text(160, 178, 1, CENTER, INK, 0, "Desligar todos os patches");
+        art_text(160, 178, 1, CENTER, INK, 0, T(all_off));
         cursor(6, 164, 308, 40);
     }
     art_ground(0, H_HEAD, 320, Y_SETS - H_HEAD);    /* over a row scrolled half out */
@@ -2270,19 +2270,19 @@ static void page_settings(void) {
 static void page_question(const Patch *p) {
     draw_window(10, 36, 300, 164);
     art_text(160, 46, 2, CENTER, INK, 290, p->name);
-    art_text(160, 80, 1, CENTER, SOFT, 284, "Esta opção muda o que fica no seu save.");
-    art_text(160, 98, 1, CENTER, SOFT, 284, "Antes de ligar, guardo uma cópia dele");
-    art_text(160, 116, 1, CENTER, SOFT, 284, "na pasta saves do cartão.");
+    art_text(160, 80, 1, CENTER, SOFT, 284, T(save_warn_1));
+    art_text(160, 98, 1, CENTER, SOFT, 284, T(save_warn_2));
+    art_text(160, 116, 1, CENTER, SOFT, 284, T(save_warn_3));
     draw_window(20, 150, 135, 40);
-    art_text(87, 165, 1, CENTER, INK, 130, paused ? "B: Voltar" : "Voltar");
+    art_text(87, 165, 1, CENTER, INK, 130, paused ? T(b_back) : T(back));
     draw_window(165, 150, 135, 40);
-    art_text(232, 165, 1, CENTER, GREEN, 130, backup == 1 ? "Copiando..." : paused ? "A: Copiar e ligar" : "Copiar e ligar");
+    art_text(232, 165, 1, CENTER, GREEN, 130, backup == 1 ? T(copying) : paused ? T(a_copy_on) : T(copy_on));
 }
 
 /* before a game is loaded: one picture, no pages, and the patches behind the gear */
 static void title_bar(void) {
     draw_window(0, Y_TABS, 320, H_TABS);
-    const char *t = page == SETTINGS ? "Toque na engrenagem para voltar" : note[0] ? note : say_start ? "Aperte START para começar" : "";
+    const char *t = page == SETTINGS ? T(gear_back) : note[0] ? note : say_start ? T(press_start) : "";
     art_text(160, Y_TABS + 11, 1, CENTER, page == SETTINGS ? SOFT : INK, 2 * (X_GEAR - 160) - 8, t);      /* the middle of the whole bar, clear of the gear */
     gear_button(true);
 }
@@ -2347,7 +2347,7 @@ static void save_options(void) {
         snprintf(v, sizeof v, "%d", DEFAULTS);
         if (config_save("port", "defaults", v)) port_defaults_new = false;
     }
-    if (!ok) say("Não consegui gravar no cartão SD");
+    if (!ok) say(T(sd_write_failed));
 }
 
 static bool copy_card(void) {                       /* saves/card1.mcd -> saves/copia_N.mcd */
@@ -2392,7 +2392,7 @@ static void painter_main(void *arg) {
         if (backup == 1) backup = copy_card() ? 2 : 3;
         if (savestate_write_now()) changed++;
         if (store) { store = false; save_options(); }
-        if (!tastes_write()) say("Não consegui gravar os gostos no cartão SD");
+        if (!tastes_write()) say(T(tastes_write_failed));
         svcSleepThread(16000000);
     }
     tastes_write();
@@ -2409,7 +2409,7 @@ void ui_start(void) {
     store = port_defaults_new;
     g_cfg.staminabar = 0;                           /* (it is under the clock, which is down here now) */
     g_hide_clock = 1;
-    pause_text = GAME_PT ? "Pausado" : "Pause";
+    pause_text = T(paused);
     hidSetRepeatParameters(20, 6);
     if (!draw_start()) { LOGE("no system font: the bottom screen stays empty"); return; }
     /* core 2, after the sound and the graphics: in the town the game leaves nothing of core 0 */

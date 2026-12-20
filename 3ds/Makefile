@@ -11,7 +11,9 @@ B      ?= $(ROOT)/build/3ds
 OUT    := $(B)/hmbtn
 
 APP_TITLE       := Harvest Moon BTN
-APP_DESCRIPTION := Port nativo - use a sua copia do jogo
+# the language of the bottom screen (3ds/lang/<language>.txt): build.py makes ui_text.h and ui_lang.mk from it
+-include $(B)/ui_lang.mk
+APP_DESCRIPTION ?= Native port - use your own copy of the game
 APP_AUTHOR      := HMBTN-ReFarmed-3ds
 # the cow, from the player's disc (make_art.py, run by build.py)
 APP_ICON        := $(or $(wildcard $(B)/art/icon.png),$(CTRULIB)/default_icon.png)
@@ -40,7 +42,7 @@ all: $(OUT).3dsx
 $(OUT).3dsx: $(OUT).elf $(OUT).smdh
 	@3dsxtool $< $@ --smdh=$(OUT).smdh
 	@echo built $@
-$(OUT).smdh: $(APP_ICON) Makefile
+$(OUT).smdh: $(APP_ICON) Makefile $(wildcard $(B)/ui_lang.mk)
 	@smdhtool --create "$(APP_TITLE)" "$(APP_DESCRIPTION)" "$(APP_AUTHOR)" $(APP_ICON) $@
 $(OUT).elf: $(OBJS)
 	@$(CC) -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections $(WRAP) -Wl,-Map,$(OUT).map $(OBJS) -L$(CTRULIB)/lib -lcitro3d -lctru -lm -o $@
@@ -51,6 +53,11 @@ $(B)/obj/vshader.shbin.o: vshader.v.pica
 	@picasso -o $(B)/obj/vshader.shbin $<
 	@cd $(B)/obj && bin2s -H vshader_shbin.h vshader.shbin | $(CC) -x assembler-with-cpp $(ARCH) -c - -o vshader.shbin.o
 $(B)/obj/gpu_pica.o: $(B)/obj/vshader.shbin.o
+
+# the bottom screen's text, made before anything is compiled
+$(patsubst %.c,$(B)/obj/%.o,$(notdir $(RT))): | $(B)/obj/ui_text.h
+$(B)/obj/ui_text.h:
+	$(error $@ is missing: build with  python build.py --3ds  or run  python 3ds/lang/make_text.py en $(B))
 
 # the recompiled code produces warnings by design
 $(patsubst %.c,$(B)/obj/%.o,$(notdir $(GEN))): WARN := -w

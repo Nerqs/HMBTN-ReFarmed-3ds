@@ -1,0 +1,400 @@
+# Harvest Moon BTN for 3DS: the text of the bottom screen, in English.
+#
+# This file is the reference: every text is here. To add a language, copy this file to <code>.txt
+# (fr.txt, de.txt ...), translate the part after each "=", and build with  python build.py --3ds --ui <code>
+# (or --lang <code>, which also picks the game's text when that translation exists). A text left out
+# is shown in English.
+#
+# Keep each %d, %s, %lu ... in its place and order: the game puts a number or a word there. %% is a
+# percent sign. The screen is 320 pixels wide: keep the texts about as long as the English ones.
+
+# The title's description in the HOME Menu and the Homebrew Launcher
+app_description = Native port - use your own copy of the game
+
+# ------------------------------------------------------------------ Options: the five tabs
+grp_comfort = Comfort
+grp_game = Game
+grp_cheats = Cheats
+grp_states = States
+grp_system = System
+
+# Comfort
+opt_better3d = Better 3D
+opt_better3d_about = Steady scenery, no wobble, smoother colours
+opt_abswap = Swap A and B
+opt_abswap_about = A confirms and B cancels, in text too
+opt_textspeed = Text speed
+opt_textspeed_about = 1x is the original. Tap to go up to 4x
+opt_quickui = Quick windows
+opt_quickui_about = Instant menus and faster doors
+opt_autoslot = Save without asking
+opt_autoslot_about = Always uses memory card 1
+opt_fastcard = Fast memory card
+opt_fastcard_about = Less waiting when saving and loading
+opt_fastload = Faster loading
+opt_fastload_about = Less time on Now Loading and at doors
+opt_fastcd = Fast disc
+opt_fastcd_about = Reads the disc faster when loading
+opt_skipscenes = Speed up scenes
+opt_skipscenes_about = Hold START during a scene
+opt_emptybag = Empty bag doesn't stop you
+opt_emptybag_about = R and ZR don't stop you on an empty bag
+opt_clock24 = 24-hour clock
+opt_clock24_about = 14:30 instead of PM 2:30
+opt_birthdays = Birthdays
+opt_birthdays_about = Marked on the calendar in your house
+opt_friendpage = Friendship page
+opt_friendpage_about = The town's hearts, in the START menu
+opt_animalmarks = Animal reminders
+opt_animalmarks_about = Shows the care still needed today
+opt_mailmark = Mail reminder
+opt_mailmark_about = An envelope over the mailbox
+opt_tvmark = TV reminder
+opt_tvmark_about = TV shopping on Saturdays
+opt_eggmarks = Egg quality
+opt_eggmarks_about = A letter on the picture: N, G or E
+opt_doorreach = Easier doors
+opt_doorreach_about = They open even if you're off-centre
+opt_eggreach = Easier eggs
+opt_eggreach_about = Picks up the egg without lining up
+opt_giftback = Refuse a pointless gift
+opt_giftback_about = Only when friendship wouldn't change
+opt_shipreach = Bigger shipping bin
+opt_shipreach_about = Items thrown near the bin go in too
+opt_spritechair = Sprite's chair
+opt_spritechair_about = Fixes the cut-off foot at the Sprites'
+opt_randomnames = Random names
+opt_randomnames_about = SELECT suggests a name when naming
+
+# Game
+opt_bagstack = Stack in the rucksack
+opt_bagstack_about = 99 per slot. Unstack before turning off
+opt_pileamount = Choose the amount
+opt_pileamount_about = With the one above: how many to move
+opt_shipopen = Open the shipping bin
+opt_shipopen_about = Take back what you put in today
+opt_bulkfood = Buy in bulk
+opt_bulkfood_about = The shop asks how many you want
+opt_cropwalk = Walk through crops
+opt_cropwalk_about = You can reach the middle of a 3x3
+opt_runthrough = Run past animals
+opt_runthrough_about = Running, cows and sheep don't block you
+opt_bellherd = Bell calls them all
+opt_bellherd_about = All leave the barn, or all go back in
+opt_nowilddog = No wild dog
+opt_nowilddog_about = It won't attack the animals at night
+opt_earlycabinet = Cabinet from the start
+opt_earlycabinet_about = The first house's boxes become a cabinet
+opt_sturdygreenhouse = Sturdy greenhouse
+opt_sturdygreenhouse_about = Storms don't break the greenhouse
+opt_biggreenhouse = Bigger greenhouse
+opt_biggreenhouse_about = 12 more rows of plots
+opt_bigfridge = Big fridge
+opt_bigfridge_about = Sold on TV: 64 more slots
+opt_buildorder = Choose what's built
+opt_buildorder_about = You pick the order with the carpenter
+opt_spritehire = Hire the Sprites
+opt_spritehire_about = Paid, for a week or 30 days
+opt_outfitshop = Clothes shop
+opt_outfitshop_about = Anna sells overalls in 10 colours
+
+# Cheats
+opt_cheat_stamina = Endless stamina
+opt_cheat_stamina_about = You never get tired or faint
+opt_cheat_clock = Stop the clock
+opt_cheat_clock_about = The day only passes when you sleep
+opt_cheat_bag = Bigger rucksack
+opt_cheat_bag_about = Eight slots. Kept in the save
+opt_cheat_items = Materials maxed out
+opt_cheat_items_about = Lumber, fodder, feed: 999. In the save
+opt_cheat_tools = Trained tools
+opt_cheat_tools_about = Highest level. Kept in the save
+opt_cheat_money = Start with 100,000 G
+opt_cheat_money_about = On entering the farm. Kept in the save
+
+# System, and changing an option
+all_off = Turn off all patches
+all_patches_off = All patches were turned off
+applies_on_restart = Takes effect when the game starts again
+off_on_restart = Turns off when the game starts again
+save_warn_1 = This option changes what is in your save.
+save_warn_2 = Before turning it on, I keep a copy of it
+save_warn_3 = in the card's saves folder.
+b_back = B: Back
+copying = Copying...
+a_copy_on = A: Copy and turn on
+copy_on = Copy and turn on
+save_copy_failed = Couldn't copy the save: nothing changed
+sd_write_failed = Couldn't write to the SD card
+tastes_write_failed = Couldn't write the tastes to the SD card
+
+# States (save states)
+state_n = State %d
+empty = empty
+save = Save
+load = Load
+state_empty_now = This state is empty
+still_saving = Still saving, wait a moment
+tap_again_load = Tap Load again: the game goes back to that point
+tap_again_save = Tap Save again: the old state is erased
+loading = Loading...
+saving = Saving...
+state_saved = State %d saved
+state_loaded = State %d loaded
+state_empty = State %d is empty
+state_busy = Not now: the game is using the memory card
+state_timeout = The game didn't allow it now, try again
+state_other = State %d is from another version
+state_sd_error = Couldn't use the SD card
+state_failed = That didn't work (%d)
+
+# ------------------------------------------------------------------ The bottom line, the pause
+gear_back = Tap the gear to go back
+press_start = Press START to begin
+paused = Pause
+cant_pause_now = Can't pause now
+pause_keys_bag = Y: use on Y   X: use on X   L and R: pages   B: back
+pause_keys = L and R: pages    A: choose    B: back
+cant_open_now = Can't open that now
+back = Back
+
+# ------------------------------------------------------------------ Top of the screen: the date
+spring = Spring
+summer = Summer
+fall = Fall
+winter = Winter
+spring_short = Spr
+summer_short = Sum
+fall_short = Fall
+winter_short = Win
+sun = Sun
+mon = Mon
+tue = Tue
+wed = Wed
+thu = Thu
+fri = Fri
+sat = Sat
+# day, season, weekday, year
+date = %d %s, %s, Year %d
+basket_count = Basket %d/%d
+
+# ------------------------------------------------------------------ Rucksack
+tools = Tools
+in_hand = In hand
+bag = Rucksack
+not_storable = Can't be stored
+empty_place = Empty slot
+max = max
+hand_not_in_bag = What's in your hand doesn't go in the rucksack
+bag_full = The rucksack is full
+x_put_away = Put away what's in your hand to use X
+x_choose = Choose the tool for X in the rucksack
+x_no_tool = X has no tool now
+x_tap_tool = Tap the tool that goes on X
+cant_swap_now = Can't swap now
+swap_failed = Couldn't swap now
+cant_store_now = Can't store this item now
+water_upgrade = Water %d of %d. Ready to upgrade
+water_use = Water %d of %d. Use %d%%
+water = Water %d of %d
+use_upgrade = Use %d%%: ready to upgrade
+use_next = Use %d%% towards the next upgrade
+best_tool = It's the best there is
+basket_full = Full: take it to the shipping bin
+basket_empty = Empty: holds %d
+basket_some = %d of %d: room for %d more
+
+# ------------------------------------------------------------------ Map
+map_only_farm = The map only opens on the farm, outdoors
+map_failed = Couldn't open the map
+on_road = On the road
+only_you = Only you
+nobody_here = Nobody here now
+place_farm = Your farm
+place_poultry = Poultry farm
+place_yodel = Yodel Ranch
+place_smith = Smith and winery
+place_library = Library and houses
+place_market = Market and clinic
+place_church = Church
+place_inn = Inn
+place_square = Rose Square
+place_beach = Beach
+place_gotz = Gotz's house
+place_spring = Hot spring
+place_lake = Lake
+place_mountain = Mountain
+place_top = Mountain top
+
+# ------------------------------------------------------------------ Animals
+care_talk = Talk
+care_brush = Brush
+care_milk = Milk
+care_shear = Shear
+care_feed = Feed
+dog = Dog
+horse = Horse
+foal = Foal
+chick = Chick
+hen = Chicken
+lamb = Lamb
+sheep = Sheep
+calf = Calf
+heifer = Heifer
+cow = Cow
+where_farm = On the farm
+where_home = At home
+where_around = Around
+where_barn = In the barn
+where_coop = In the coop
+where_pasture = In the pasture
+where_out = Outside
+no_name = No name
+affection_full = Affection %d of 255: hearts full
+affection_need_one = Affection %d of 255: %d more for %d heart
+affection_need_many = Affection %d of 255: %d more for %d hearts
+where_is = Where
+condition = Health
+sick_one = Sick for %d day: give medicine
+sick_many = Sick for %d days: give medicine
+young_one = Expecting: born in %d day
+young_many = Expecting: born in %d days
+healthy = Healthy
+wool = Wool
+wool_ready = Ready to shear
+wool_in_one = Ready in %d day
+wool_in_many = Ready in %d days
+today = Today
+nothing_to_do = Nothing to do
+tip_medicine = Medicine: animal shop. Sick ones give no milk or wool.
+tip_talk = Talking every day raises affection the most.
+tip_brush = Brush it: affection goes up and it's happy.
+tip_feed = Put feed in the coop's feeder.
+tip_rain = Remember to bring it in if it rains, and at night.
+tip_done = All done today. More tomorrow!
+no_animals = You don't have any animals yet
+hay_one = Fodder %d day
+hay_many = Fodder %d days
+feed_one = Feed %d day
+feed_many = Feed %d days
+care_one = 1 animal needs care today
+care_many = %d animals need care today
+all_cared = All cared for today
+out_one = 1 in the pasture
+out_many = %d in the pasture
+sick_tap = Sick: tap to see
+
+# ------------------------------------------------------------------ Fields
+your_field = Your field
+see_map = See map
+nothing_planted = Nothing planted yet
+to_water = %d to water
+all_watered = All watered
+to_harvest = %d to harvest
+key_watered = watered
+key_growing = growing
+key_ripe = ripe
+key_rock = rock, stump
+plant_something = Plant something!
+planted_ripe = %d, %d ripe
+planted = %d planted
+crop_turnip = Turnip
+crop_potato = Potato
+crop_cucumber = Cucumber
+crop_strawberry = Strawberry
+crop_cabbage = Cabbage
+crop_tomato = Tomato
+crop_corn = Corn
+crop_onion = Onion
+crop_pumpkin = Pumpkin
+crop_pineapple = Pineapple
+crop_eggplant = Eggplant
+crop_carrot = Carrot
+crop_sweet_potato = Sweet potato
+crop_spinach = Spinach
+crop_pepper = Green pepper
+crop_grass = Grass
+crop_flowers = Flowers
+
+# ------------------------------------------------------------------ People
+hired = Hired
+elf = Sprite
+elves = Sprites
+out_of_town = Out of town
+taste_love = Loves
+taste_like = Likes
+taste_neutral = Neutral
+taste_dislike = Dislikes
+taste_hate = Hates
+# "Taste found! Karen: loves"
+taste_found = Taste found! %s: %s
+think_love = loves
+think_like = likes
+think_neutral = doesn't mind
+think_dislike = dislikes
+think_hate = hates
+birthday_today = Birthday today!
+# day, season
+birthday_on = B-day %d %s
+gave = Gift given
+gift = Gift
+talked = Talked
+talk = Talk
+tap_item = Tap an item
+give_to_find = Give a gift to find out
+found_one = %d found
+found_many = %d found
+
+# ------------------------------------------------------------------ Farm
+you = You
+secret_fruits = Power Berries
+stamina = Stamina
+fatigue = Fatigue
+next_days = Coming days
+birthday = Birthday
+today_excl = today!
+tomorrow = tomorrow
+notebook = Notebook
+fest_new_year = New Year Festival
+fest_goddess = Goddess Festival
+fest_cookies = Spring Thanksgiving
+fest_horse = Horse Race
+fest_cooking = Cooking Festival
+fest_beach = Beach Opening Day
+fest_chicken = Chicken Festival
+fest_tomato = Tomato Festival
+fest_cow = Cow Festival
+fest_fireworks = Fireworks
+fest_music = Music Festival
+fest_harvest = Harvest Festival
+fest_moon = Moon Viewing
+fest_sheep = Sheep Festival
+fest_dog = Dog Race
+fest_chocolate = Winter Thanksgiving
+fest_starry = Starry Night
+fest_new_year_eve = New Year's Eve
+at_square = Square
+at_give_girls = To the girls
+at_beach_night = Beach, night
+at_church_night = Church, night
+at_night = At night
+at_girls_give = From the girls
+at_homes = At home
+at_top_night = Summit, night
+
+# ------------------------------------------------------------------ The speed meter (Options > System)
+meter_speed = Speed: %.0f%%  (%.1f fps)
+meter_game = Game: %.1f of 16.9 ms per frame
+meter_gpu = Graphics chip: %.1f ms  (%s)
+meter_on = on
+meter_off = off
+meter_sound = Sound: %.1f ms, %s, %lu gaps
+meter_frames = New pictures: %.0f per second
+# the port's version, New or Old
+meter_version = Version %s, %s 3DS/2DS
+sound_on = on
+sound_off = off
+sound_no_dsp = dspfirm.cdc missing
+sound_no_memory = no memory
+error = ERROR
+error_start = START to quit

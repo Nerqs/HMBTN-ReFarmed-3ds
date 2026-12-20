@@ -5,7 +5,7 @@
 #define BLOCKS 24
 #define START 8                                     /* blocks of silence to queue before starting */
 
-const char *audio_state = "desligado";
+const char *audio_state = T(sound_off);
 u32 audio_gaps;
 static int16_t *mem;
 static ndspWaveBuf wave[BLOCKS];
@@ -15,12 +15,12 @@ static bool ok;
 void audio_start(void) {
     Result r = ndspInit();
     if (R_FAILED(r)) {
-        audio_state = "falta dspfirm.cdc";
+        audio_state = T(sound_no_dsp);
         LOGW("no sound: ndspInit failed (%08lX)", (unsigned long)r);
         return;
     }
     mem = linearAlloc(BLOCK * BLOCKS * 4);
-    if (!mem) { ndspExit(); audio_state = "sem memoria"; return; }
+    if (!mem) { ndspExit(); audio_state = T(sound_no_memory); return; }
     memset(mem, 0, BLOCK * BLOCKS * 4);
     ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     ndspChnReset(0);
@@ -33,7 +33,7 @@ void audio_start(void) {
         wave[i].status = NDSP_WBUF_DONE;
     }
     ok = true;
-    audio_state = "ligado";
+    audio_state = T(sound_on);
 }
 
 void audio_stop(void) {

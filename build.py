@@ -6,7 +6,7 @@
   3. compiles the runtime + the generated code into a native program      -> build/
   4. puts a ready-to-play folder together                                  -> dist/
 
-usage: python build.py [--disc PATH] [--lang pt|id|de|es|ja] [--pak] [--zip] [--into DIR] [--linux] [--3ds [--cia] [--sd DIR]] [--debug] [--jobs N] [--clean]
+usage: python build.py [--disc PATH] [--lang pt|id|de|es|ja] [--pak] [--zip] [--into DIR] [--linux] [--3ds [--ui LANG] [--cia] [--sd DIR]] [--debug] [--jobs N] [--clean]
 
   --disc PATH  your disc image (.cue or .bin); default: the first .cue (or .bin) in disc/
   --lang pt    the game's text in Brazilian Portuguese: downloads a fan translation's patch, applies it to
@@ -28,6 +28,8 @@ usage: python build.py [--disc PATH] [--lang pt|id|de|es|ja] [--pak] [--zip] [--
   --linux      on Windows: cross-build the Linux version (run "python tools/fetch_deps.py --linux")
   --3ds        the Nintendo 3DS version (needs devkitPro with the 3ds-dev packages) -> dist/3ds/; with --lang
                pt the game's text is in Portuguese: texto-pt.dat, beside it, has what that changes on the disc
+  --ui LANG    with --3ds: the language of the bottom screen, from 3ds/lang/LANG.txt (en, pt, or one you add
+               there); default: the --lang one when that file exists, otherwise English
   --cia        with --3ds: also hmbtn.cia, to install the game on the HOME menu (downloads makerom and
                bannertool into deps/). It has the game's code in it: only for yourself, never to share
   --sd DIR     with --3ds: also copy the game and your disc image to 3ds/hmbtn/ on the SD card at DIR
@@ -507,11 +509,20 @@ def make_cia(path):
             sys.exit('THE INSTALLER (.cia) COULD NOT BE MADE')
 
 
-def build_3ds(jobs, clean):
-    """compile with devkitARM; returns the path of the .3dsx"""
+def ui_languages():
+    """the bottom screen's languages: 3ds/lang/<code>.txt"""
+    return sorted(n[:-4] for n in os.listdir(os.path.join(ROOT, '3ds', 'lang')) if n.endswith('.txt'))
+
+
+def build_3ds(jobs, clean, ui):
+    """compile with devkitARM, the bottom screen in ui (3ds/lang/<ui>.txt); returns the path of the .3dsx"""
     cmd = 'make -C 3ds -j%d' % (jobs or os.cpu_count() or 4)
     if clean:
         shutil.rmtree(os.path.join(ROOT, 'build', '3ds'), ignore_errors=True)
+    print('bottom screen:', ui)
+    if subprocess.call([sys.executable, os.path.join(ROOT, '3ds', 'lang', 'make_text.py'), ui,
+                        os.path.join(ROOT, 'build', '3ds')]):
+        sys.exit('3DS BUILD FAILED: 3ds/lang/%s.txt' % ui)
     if subprocess.call([sys.executable, os.path.join(ROOT, '3ds', 'make_art.py'), os.path.join(ROOT, 'extract'),
                         os.path.join(ROOT, 'build', '3ds', 'art')]):
         sys.exit('3DS BUILD FAILED')
@@ -590,6 +601,9 @@ def main():
         name = '3ds'
         if lang == 'ja':
             sys.exit('--3ds: not in Japanese yet')
+    ui = args[args.index('--ui') + 1] if '--ui' in args else lang if lang in ui_languages() else 'en'
+    if ui not in ui_languages():
+        sys.exit('--ui: %s (add 3ds/lang/%s.txt for another)' % (', '.join(ui_languages()), ui))
     out_dir = os.path.abspath(into) if into else os.path.join(ROOT, 'dist', name)   # where package() puts it
 
     behind_main()
@@ -605,7 +619,7 @@ def main():
     recompile(opt('--clean'), lang, extract_dir)
     if opt('--3ds'):
         os.makedirs(out_dir, exist_ok=True)
-        shutil.copy2(build_3ds(jobs, opt('--clean')), os.path.join(out_dir, 'hmbtn.3dsx'))
+        shutil.copy2(build_3ds(jobs, opt('--clean'), ui), os.path.join(out_dir, 'hmbtn.3dsx'))
         also, names = '', ['hmbtn.3dsx']
         if lang:
             make_disc_patch(resolve_bin(disc_path), img, os.path.join(out_dir, 'texto-%s.dat' % lang))

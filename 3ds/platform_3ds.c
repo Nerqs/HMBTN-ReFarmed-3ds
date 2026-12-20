@@ -178,7 +178,7 @@ static void watchdog(void *arg) {
         told = true;
         FILE *f = fopen(DATA_DIR "freeze.log", "w");
         if (!f) continue;
-        fprintf(f, "version 7.13, no new frame after %lu; game at %08lX, ra %08lX, sp %08lX, area %d\n", (unsigned long)n, (unsigned long)g_cpu.cur_func,
+        fprintf(f, "version " PORT_VERSION ", no new frame after %lu; game at %08lX, ra %08lX, sp %08lX, area %d\n", (unsigned long)n, (unsigned long)g_cpu.cur_func,
                 (unsigned long)g_cpu.r[31], (unsigned long)g_cpu.r[29], *(uint16_t *)(g_ram + 0x71AFE));
         fprintf(f, "better3d %d interp %d abswap %d, main thread: %s\n", g_cfg.better3d, g_cfg.interp, g_cfg.abswap, main_stage);
         for (int i = 0; i < 3; i++) { fprintf(f, "%08lX %08lX  ", (unsigned long)g_cpu.cur_func, (unsigned long)g_cpu.r[31]); game_clock(f); svcSleepThread(50000000); }
@@ -284,7 +284,7 @@ void platform_error_box(const char *title, const char *msg) {
     gpu_thread_sync();
     ui_stop();
     consoleInit(GFX_BOTTOM, NULL);
-    printf("\x1b[31mERRO\x1b[0m\n%s\n\nSTART para sair", msg);
+    printf("\x1b[31m" T(error) "\x1b[0m\n%s\n\n" T(error_start), msg);
     while (aptMainLoop()) {
         hidScanInput();
         if (hidKeysDown() & KEY_START) break;
@@ -311,12 +311,12 @@ static void update_stats(int frame) {
     if (perf) fprintf(perf, "%.2f,%.2f,%.0f,%.1f,%lu,%.2f,%d,%lu,", ms(sn - last_snd) / n, (double)hw_gpu_ms, (double)(a - ld) / n, (double)(b - lc) / n, (unsigned long)(r - lr), ms(w - lw) / n, g_pgxp, (unsigned long)(mid_frames - last_mid));
     last_mid = mid_frames;
     char m[6][48];
-    snprintf(m[0], 48, "Velocidade: %.0f%%  (%.1f fps)", fps / 59.29 * 100, fps);
-    snprintf(m[1], 48, "Jogo: %.1f de 16,9 ms por quadro", work - wait);
-    snprintf(m[2], 48, "Placa de vídeo: %.1f ms  (%s)", (double)hw_gpu_ms, g_gpu_hw ? "ligada" : "desligada");
-    snprintf(m[3], 48, "Som: %.1f ms, %s, %lu falhas", ms(sn - last_snd) / n, audio_state, (unsigned long)audio_gaps);
-    snprintf(m[4], 48, "Imagens novas: %.0f por segundo", shown);
-    snprintf(m[5], 48, "Versão 7.13, %s 3DS/2DS", new_3ds ? "New" : "Old");
+    snprintf(m[0], 48, T(meter_speed), fps / 59.29 * 100, fps);
+    snprintf(m[1], 48, T(meter_game), work - wait);
+    snprintf(m[2], 48, T(meter_gpu), (double)hw_gpu_ms, g_gpu_hw ? T(meter_on) : T(meter_off));
+    snprintf(m[3], 48, T(meter_sound), ms(sn - last_snd) / n, audio_state, (unsigned long)audio_gaps);
+    snprintf(m[4], 48, T(meter_frames), shown);
+    snprintf(m[5], 48, T(meter_version), PORT_VERSION, new_3ds ? "New" : "Old");
     ui_meter(m);
     ld = a; lc = b; lr = r; lw = w; last_snd = sn;
     if (perf) {
