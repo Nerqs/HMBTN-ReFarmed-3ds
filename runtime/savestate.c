@@ -150,6 +150,11 @@ static void path_of(int s, char *out, size_t n) {     /* s -1: --savestate-test'
     else snprintf(out, n, "%sstates/slot%d.state", exe_dir_path(), s + 1);
 }
 
+#ifdef __3DS__
+/* the file is written by the bottom screen's thread (savestate_write_now): the game, paused by then,
+ * doesn't wait the seconds the SD card takes; buf is not touched meanwhile (a load waits) */
+static volatile int writing = -1;
+#endif
 static void done(int st) {
     status = st;
     status_slot = want >= 0 ? want : status_slot;
@@ -217,6 +222,9 @@ static int read_state(int s, Head *h) {
 /* ------------------------------------------------------------------ asked by the player */
 void savestate_request(int load, int s) {
     if (s < 0 || s >= SS_SLOTS || want >= 0) return;
+#ifdef __3DS__
+    if (writing >= 0) { done(SS_BUSY); return; }
+#endif
     status_slot = s;
     if (!init()) { done(SS_ERROR); return; }
     if (g_split) { done(SS_APART); return; }
@@ -342,7 +350,29 @@ void savestate_point(CPU *c) {
         return;
     }
     snap(buf);
+#ifdef __3DS__
+    status_slot = want;
+    writing = want;
+    want = -1;
+    return;
+#endif
     int ok = write_state(want);
     LOGI("save state: slot %d %s (frame %llu)", want + 1, ok ? "saved" : "NOT saved", (unsigned long long)frame_count());
     done(ok ? SS_SAVED : SS_ERROR);
 }
+
+#ifdef __3DS__
+/* the bottom screen's thread: a state made at the hook, into its file */
+int savestate_write_now(void) {
+    int s = writing;
+    if (s < 0) return 0;
+    int ok = write_state(s);
+    LOGI("save state: slot %d %s", s + 1, ok ? "written" : "NOT written");
+    status_slot = s;
+    status = ok ? SS_SAVED : SS_ERROR;
+    serial++;
+    writing = -1;
+    return 1;
+}
+int savestate_writing(void) { return writing >= 0; }
+#endif

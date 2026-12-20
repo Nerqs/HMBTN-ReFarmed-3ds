@@ -438,6 +438,7 @@ int platform_poll_quit(void) { return g_quit; }
 void platform_state_sync(void) {
     gpu_thread_sync();
     snd_thread_sync();
+    audio_pause();                          /* the wait for it is no gap in the sound */
 }
 
 void platform_state_loaded(void) {

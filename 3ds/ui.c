@@ -152,7 +152,7 @@ static bool diary_chosen;   /* a diary was picked since the title: bit 0 of 8007
 void ui_machine(MachineAdd add) { add("ui_chosen", &diary_chosen, sizeof diary_chosen); }
 /* save states (runtime/savestate.c): asked here, done by the game at the top of its next frame */
 static int state_sel, state_armed = -1, state_armed_until;
-static bool state_waiting;
+static bool state_waiting, state_made;
 static unsigned state_serial;
 static u64 state_tick;
 static bool state_paused;                           /* it was asked in the pause: back to it after */
@@ -872,6 +872,7 @@ static void state_tap(int s, bool load) {
     bool full = savestate_slot_info(s, info, sizeof info);
     if (state_waiting) return;
     if (load && !full) { say("Esse estado está vazio"); return; }
+    if (savestate_writing()) { say("Ainda salvando, espere um pouco"); return; }
     if ((load || full) && (state_armed != s * 2 + load || clock_now > state_armed_until)) {   /* the second touch does it */
         state_armed = s * 2 + load;
         state_armed_until = clock_now + 240;
@@ -910,9 +911,23 @@ static uint16_t state_wait(void) {
     int s;
     unsigned n;
     int st = savestate_status(&s, &n);
-    if (n == state_serial) return 0;
+    if (n == state_serial) {
+        if (!state_made && st == SS_WAITING && savestate_writing()) {    /* made; the file is being written */
+            state_made = true;
+            if (state_paused) { pause_page = SETTINGS; fmap_pause = clock_now + 3; }
+        }
+        return 0;
+    }
     state_waiting = false;
-    LOGI("save state: %d in %lu ms", st, (unsigned long)((svcGetSystemTick() - state_tick) / CPU_TICKS_PER_MSEC));
+    if (state_made) {
+        state_made = false;
+        LOGI("save state: written after %lu ms", (unsigned long)((svcGetSystemTick() - state_tick) / CPU_TICKS_PER_MSEC));
+        state_said(st, s);
+        if (paused) state_msg[0] = 0;               /* (said now: the pause is there already) */
+        changed++;
+        return 0;
+    }    /* (the pause was already asked) */
+    { extern u32 audio_gaps; LOGI("save state: %d in %lu ms, sound gaps %lu", st, (unsigned long)((svcGetSystemTick() - state_tick) / CPU_TICKS_PER_MSEC), (unsigned long)audio_gaps); }
     if (st == SS_LOADED) { memset(&plan, 0, sizeof plan); job.step = 0; duo.on = false; }
     state_said(st, s);
     if (state_paused) {
@@ -958,7 +973,8 @@ uint16_t ui_buttons(uint16_t pad) {
     fresh &= (uint16_t)~swallow;
     if (notebook) return run_notebook(pad);
     if (fmap) return run_fmap(pad);
-    if (state_waiting) return state_wait();
+    if (state_waiting && !state_made) return state_wait();
+    if (state_waiting) state_wait();
     if (fmap_pause && clock_now >= fmap_pause) { fmap_pause = 0; pause_dark = 16; pause_game(pause_page); pause_page = CROPS; if (!paused) { pause_dark = 4; gpu_thread_view(0, false, false); }
         if (state_msg[0]) { say(state_msg); state_msg[0] = 0; } LOGI("map closed: paused %d, page %d", (int)paused, page); }
     bool control = now.in_game && now.in_game + 4 >= clock_now;
@@ -968,6 +984,7 @@ uint16_t ui_buttons(uint16_t pad) {
         pause_dark = 4;
         while (paused) {
             if (!aptMainLoop()) port_close();
+            if (state_waiting) state_wait();
             if (dark <= 16) { gpu_thread_view(dark, false, false); dark += 4; }
             else gspWaitForVBlank();
             hidScanInput();
@@ -2373,6 +2390,7 @@ static void painter_main(void *arg) {
             }
         }
         if (backup == 1) backup = copy_card() ? 2 : 3;
+        if (savestate_write_now()) changed++;
         if (store) { store = false; save_options(); }
         if (!tastes_write()) say("Não consegui gravar os gostos no cartão SD");
         svcSleepThread(16000000);

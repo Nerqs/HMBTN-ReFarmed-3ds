@@ -51,6 +51,8 @@ void snd_thread_stop(void);
 void snd_thread_sync(void);
 void snd_thread_machine(MachineAdd add);           /* what a save state keeps of it */
 void snd_thread_loaded(void);
+int savestate_write_now(void);                     /* runtime/savestate.c, on the 3DS: the file of a state made */
+int savestate_writing(void);
 void ui_machine(MachineAdd add);                   /* what a save state keeps of the bottom screen's */
 void gpu_thread_state(bool loaded);                /* a save state: VRAM from the chip before, to it after */
 void gpu_pica_state(bool loaded);
