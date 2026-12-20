@@ -436,6 +436,7 @@ static void follow_plan(void) {
 /* ------------------------------------------------------------------ the game's numbers */
 #define TIME 0x80070CF0u                /* year, season, day - 1, weekday, hour, minute */
 #define MONEY 0x80071A5Cu
+#define MATERIALS 0x80070D38u         /* halfwords: lumber, fodder, -, fish food, chicken feed */
 #define STAMINA 0x80071A12u             /* left, the most, tiredness */
 #define AREA 0x80071AFEu
 #define MENU_FLAGS 0x8006C844u
@@ -569,7 +570,7 @@ static void tap(int x, int y) {                     /* let go without having dra
         int i = (y - lists[PEOPLE].top + lists[PEOPLE].scroll) / lists[PEOPLE].row;
         if (i < BORN) { lists[PEOPLE].sel = i; open_person(i); }
     }
-    else if (page == FARM && in(x, y, 10, Y_BOOK, 300, 34)) open_notebook();
+    else if (page == FARM && in(x, y, 222, Y_BOOK, 88, 34)) open_notebook();
     else if (page == SETTINGS && y < Y_SETS) set_group(x / 80);
     else if (page == SETTINGS && group == 3) { if (in(x, y, 8, 166, 304, 36)) all_off(); }
     else if (page == SETTINGS && lists[SETTINGS].row) { lists[SETTINGS].sel = (y - lists[SETTINGS].top + lists[SETTINGS].scroll) / lists[SETTINGS].row; tap_patch(lists[SETTINGS].sel); }
@@ -1820,10 +1821,19 @@ static void page_farm(void) {
     draw_window(138, H_HEAD + 1, 180, 18);          /* (over a row scrolled half out) */
     art_text(144, H_HEAD + 5, 1, LEFT, INK, 170, "Próximos dias");
     art_ground(138, Y_BOOK - 3, 182, Y_TABS - Y_BOOK + 3);
-    draw_window(10, Y_BOOK, 300, 34);
-    MENU_ICON(24, Y_BOOK + 5, 96, 0);
-    art_text(168, Y_BOOK + 12, 1, CENTER, INK, 0, "Abrir o caderno da fazenda");
-    cursor(8, Y_BOOK - 2, 304, 38);
+    draw_window(10, Y_BOOK, 208, 34);               /* what is in store: the game's own counts */
+    static const struct { u8 at, u, v, dx, dy; } store[4] = {   /* lumber, fodder, chicken feed, fish food */
+        { 0, 24, 47, 0, 0 }, { 2, 168, 109, 0, 0 }, { 8, 48, 47, 0, 0 }, { 6, 72, 0, 0, 0 } };
+    for (int i = 0; i < 4; i++) {
+        int x = 14 + i * 51, n = s16_at(MATERIALS + store[i].at);
+        MENU_ICON(x + store[i].dx, Y_BOOK + 5 + store[i].dy, store[i].u, store[i].v);
+        snprintf(t, sizeof t, "%d", n < 0 ? 0 : n);
+        art_text(x + 26, Y_BOOK + 12, 1, LEFT, n ? INK : SOFT, 24, t);
+    }
+    draw_window(222, Y_BOOK, 88, 34);
+    MENU_ICON(228, Y_BOOK + 5, 96, 0);
+    art_text(282, Y_BOOK + 12, 1, CENTER, INK, 54, "Caderno");
+    cursor(220, Y_BOOK - 2, 92, 38);
 }
 
 static void draw_switch(int x, int y, bool on, bool later) {
