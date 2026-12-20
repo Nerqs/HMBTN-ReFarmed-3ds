@@ -735,6 +735,14 @@ static void hw_cpu_wrote(int x, int y, int w, int h) {
     }
 }
 
+/* save states: before one is made, VRAM gets what is only on the chip; after one is loaded, the chip
+ * gets VRAM (and what was converted from the old one is forgotten) */
+void gpu_pica_state(bool loaded) {
+    if (!ready_) return;
+    if (loaded) hw_cpu_wrote(0, 0, 1024, 512);
+    else readback();
+}
+
 static const GpuHw callbacks = { hw_triangles, hw_fill, hw_need_cpu, hw_cpu_wrote, hw_in_picture };
 
 /* ------------------------------------------------------------------ frame */

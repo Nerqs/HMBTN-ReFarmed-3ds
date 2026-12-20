@@ -15,6 +15,7 @@
 #include "ui.h"
 #include "psx_recomp.h"
 #include "text_pt.h"
+#include "overlay.h"
 
 /* ------------------------------------------------------------------ what the player carries */
 #define PLAYER 0x80071A00u
@@ -108,6 +109,8 @@ static struct { const char *name; Patch *p; int n, scroll; } groups[3] = {
 enum { BAG, MAP, ANIMALS, CROPS, PEOPLE, FARM, SETTINGS, PAGES };
 enum { H_HEAD = 28, H_TABS = 34, Y_TABS = 240 - H_TABS, W_TAB = 47, X_GEAR = 6 * W_TAB, H_PAGE = Y_TABS - H_HEAD };
 static int page = BAG, group;
+enum { STATES = 3, SYSTEM = 4, GROUPS = 5 };       /* the settings' tabs after the patches' three */
+enum { SLOTS = 4 };                                 /* save states shown (savestate.c has 8) */
 static struct { int n, row, top, h, scroll, sel; } lists[PAGES + 1];   /* the pages with rows: set where they are drawn */
 static struct { int kind, row, col; } bag_sel = { TOOL, 0, 2 };   /* columns 0 and 1: the hands, 2-5: the rucksack */
 static int place_sel = -1;
@@ -143,7 +146,20 @@ static int notebook_until;
 static volatile enum { FM_OFF, FM_SELECT, FM_START, FM_LEAVE, FM_OPEN, FM_CLOSING } fmap;
 static int fmap_until;
 static bool fmap_back;                              /* closed with its Voltar: the pause, on the crops' page */
-static int fmap_pause, pause_dark = 4;                              /* when: after a picture of the game, which gives this screen back */
+static int fmap_pause, pause_dark = 4, pause_page = CROPS;
+static bool diary_chosen;   /* a diary was picked since the title: bit 0 of 80070C88 also comes in saved diaries
+                             * (one of the game's own marks), so it is no demo then.  In the save states. */
+void ui_machine(MachineAdd add) { add("ui_chosen", &diary_chosen, sizeof diary_chosen); }
+/* save states (runtime/savestate.c): asked here, done by the game at the top of its next frame */
+static int state_sel, state_armed = -1, state_armed_until;
+static bool state_waiting;
+static unsigned state_serial;
+static u64 state_tick;
+static bool state_paused;                           /* it was asked in the pause: back to it after */
+static char state_msg[64];                          /* said again once the pause is back */
+static void state_tap(int s, bool load);
+static void state_said(int st, int s);
+static void page_states(void);                              /* when: after a picture of the game, which gives this screen back */
 static struct { bool held; int x, y; } finger;      /* the touch of this frame, for moving the map */
 #define GAME_MODE 0x800A047Cu
 #define FMAP_STEP 0x8012DB58u
@@ -329,15 +345,13 @@ static volatile bool say_start = true;
 static void look_for_demo(void) {
     static uint32_t draws;
     static int title_frame;
-    static bool chosen;                 /* a diary was picked since the title: bit 0 of 80070C88 also comes in
-                                         * saved diaries (one of the game's own marks), so it is no demo then */
     bool diary = (MEM_R32(0x8006C844) & 0x4000) != 0, title = g_title_draws != draws, d = demo;
     draws = g_title_draws;
     if (title) title_frame = clock_now;
-    if (diary) chosen = true;
-    else if (title) chosen = false;
+    if (diary) diary_chosen = true;
+    else if (title) diary_chosen = false;
     if (title || diary) { now.in_game = 0; d = false; }
-    else if (farm_frame + 10 >= clock_now) d = !chosen && (MEM_R32(0x80070C88) & 1) != 0;
+    else if (farm_frame + 10 >= clock_now) d = !diary_chosen && (MEM_R32(0x80070C88) & 1) != 0;
     if (d) now.in_game = 0;
     tastes_frame(clock_now, title, !d && now.in_game && now.in_game + 4 >= clock_now);
     bool s = !diary && title_frame + 30 >= clock_now;
@@ -505,7 +519,7 @@ static void set_patch(Patch *p) {
 }
 
 static void tap_patch(int i) {
-    if (group == 3 || i < 0 || i >= groups[group].n) return;
+    if (group >= 3 || i < 0 || i >= groups[group].n) return;
     Patch *p = &groups[group].p[i];
     if (p->save && !p->wanted) { asking = p; changed++; }
     else set_patch(p);
@@ -552,7 +566,7 @@ static void scroll_to(int p, int s) {
     if (s != lists[p].scroll) { lists[p].scroll = s; changed++; }
 }
 
-static void set_group(int g) { group = (g + 4) % 4; lists[SETTINGS].scroll = lists[SETTINGS].sel = 0; changed++; }
+static void set_group(int g) { group = (g + GROUPS) % GROUPS; state_sel = 0; state_armed = -1; lists[SETTINGS].scroll = lists[SETTINGS].sel = 0; changed++; }
 
 static int place_near(int x, int y) {
     int best = -1, d = 24 * 24;
@@ -590,8 +604,13 @@ static void tap(int x, int y) {                     /* let go without having dra
     }
     else if (page == FARM && in(x, y, 222, Y_BOOK, 88, 34)) open_notebook();
     else if (page == CROPS && (in(x, y, 104, H_HEAD + 3, 86, 20) || in(x, y, 6, H_HEAD + 21, 182, 102))) open_fmap();
-    else if (page == SETTINGS && y < Y_SETS) set_group(x / 80);
-    else if (page == SETTINGS && group == 3) { if (in(x, y, 8, 166, 304, 36)) all_off(); }
+    else if (page == SETTINGS && y < Y_SETS) set_group(x / 64);
+    else if (page == SETTINGS && group == SYSTEM) { if (in(x, y, 8, 166, 304, 36)) all_off(); }
+    else if (page == SETTINGS && group == STATES) {
+        int i = (y - Y_SETS - 4) / 37;
+        if (i >= 0 && i < SLOTS && in(x, y, 166, Y_SETS + 4 + i * 37 + 4, 68, 28)) state_tap(i, false);
+        else if (i >= 0 && i < SLOTS && in(x, y, 238, Y_SETS + 4 + i * 37 + 4, 74, 28)) state_tap(i, true);
+    }
     else if (page == SETTINGS && lists[SETTINGS].row) { lists[SETTINGS].sel = (y - lists[SETTINGS].top + lists[SETTINGS].scroll) / lists[SETTINGS].row; tap_patch(lists[SETTINGS].sel); }
 }
 
@@ -727,8 +746,14 @@ static void pressed(u32 k) {                        /* only while paused */
             }
         }
         else if (page == PEOPLE && person < 0 && k & KEY_A) { open_person(lists[PEOPLE].sel); return; }
-        if (dy && !(page == SETTINGS && group == 3)) step_list(dy);
-        if (page == SETTINGS && k & KEY_A) { if (group == 3) all_off(); else tap_patch(lists[SETTINGS].sel); }
+        if (page == SETTINGS && group == STATES) {
+            if (dy) { state_sel = (state_sel + dy + SLOTS) % SLOTS; state_armed = -1; changed++; }
+            if (k & KEY_A) state_tap(state_sel, false);
+            if (k & KEY_Y) state_tap(state_sel, true);
+            return;
+        }
+        if (dy && !(page == SETTINGS && group == SYSTEM)) step_list(dy);
+        if (page == SETTINGS && k & KEY_A) { if (group == SYSTEM) all_off(); else tap_patch(lists[SETTINGS].sel); }
     }
 }
 
@@ -841,6 +866,63 @@ static uint16_t run_fmap(uint16_t pad) {
     return pad;
 }
 
+static void resume(void);
+static void state_tap(int s, bool load) {
+    char info[48];
+    bool full = savestate_slot_info(s, info, sizeof info);
+    if (state_waiting) return;
+    if (load && !full) { say("Esse estado está vazio"); return; }
+    if ((load || full) && (state_armed != s * 2 + load || clock_now > state_armed_until)) {   /* the second touch does it */
+        state_armed = s * 2 + load;
+        state_armed_until = clock_now + 240;
+        state_sel = s;
+        say(load ? "Toque de novo em Carregar: o jogo volta a esse ponto" : "Toque de novo em Salvar: o estado antigo é apagado");
+        return;
+    }
+    state_armed = -1;
+    unsigned before;
+    savestate_status(NULL, &before);
+    savestate_request(load, s);
+    unsigned after;
+    int st = savestate_status(NULL, &after);
+    if (after != before) { state_said(st, s); return; }        /* refused at once */
+    state_waiting = true;
+    state_paused = paused;
+    state_serial = before;
+    state_tick = svcGetSystemTick();
+    say(load ? "Carregando..." : "Salvando...");
+    if (paused) { pause_dark = 16; resume(); }                 /* the game's next frame does it; the screen stays dark */
+}
+
+static void state_said(int st, int s) {
+    static const char *const what[] = { [SS_SAVED] = "Estado %d salvo", [SS_LOADED] = "Estado %d carregado",
+        [SS_EMPTY] = "O estado %d está vazio", [SS_BUSY] = "Agora não: o jogo está usando o cartão de memória",
+        [SS_TIMEOUT] = "O jogo não deixou agora, tente de novo", [SS_OTHER] = "O estado %d é de outra versão",
+        [SS_ERROR] = "Não consegui usar o cartão SD" };
+    char t[64];
+    snprintf(t, sizeof t, st >= 0 && st < (int)COUNT(what) && what[st] ? what[st] : "Não deu certo (%d)", st >= 0 && st < (int)COUNT(what) && what[st] ? s + 1 : st);
+    say(t);
+    snprintf(state_msg, sizeof state_msg, "%s", t);
+}
+
+/* waiting for the game to do it: no buttons for it meanwhile; then the pause again, on this page */
+static uint16_t state_wait(void) {
+    int s;
+    unsigned n;
+    int st = savestate_status(&s, &n);
+    if (n == state_serial) return 0;
+    state_waiting = false;
+    LOGI("save state: %d in %lu ms", st, (unsigned long)((svcGetSystemTick() - state_tick) / CPU_TICKS_PER_MSEC));
+    if (st == SS_LOADED) { memset(&plan, 0, sizeof plan); job.step = 0; duo.on = false; }
+    state_said(st, s);
+    if (state_paused) {
+        pause_page = SETTINGS;
+        fmap_pause = clock_now + 3;                 /* (a picture of the game first: it gives the bottom screen back) */
+    } else state_msg[0] = 0;
+    changed++;
+    return 0;
+}
+
 /* the game's menu goes through: a black fade, the menu, a black fade, the world */
 static uint16_t run_notebook(uint16_t pad) {
     u32 f = MEM_R32(MENU_FLAGS);
@@ -876,7 +958,9 @@ uint16_t ui_buttons(uint16_t pad) {
     fresh &= (uint16_t)~swallow;
     if (notebook) return run_notebook(pad);
     if (fmap) return run_fmap(pad);
-    if (fmap_pause && clock_now >= fmap_pause) { fmap_pause = 0; pause_dark = 16; pause_game(CROPS); if (!paused) { pause_dark = 4; gpu_thread_view(0, false, false); } LOGI("map closed: paused %d, page %d", (int)paused, page); }
+    if (state_waiting) return state_wait();
+    if (fmap_pause && clock_now >= fmap_pause) { fmap_pause = 0; pause_dark = 16; pause_game(pause_page); pause_page = CROPS; if (!paused) { pause_dark = 4; gpu_thread_view(0, false, false); }
+        if (state_msg[0]) { say(state_msg); state_msg[0] = 0; } LOGI("map closed: paused %d, page %d", (int)paused, page); }
     bool control = now.in_game && now.in_game + 4 >= clock_now;
     if (control && fresh & (PAD_START | PAD_SELECT)) pause_game(fresh & PAD_SELECT ? MAP : -1);
     if (paused) {
@@ -894,7 +978,7 @@ uint16_t ui_buttons(uint16_t pad) {
             if (paused) touch((hidKeysHeld() & KEY_TOUCH) != 0, t.px, t.py);
             ui_tick();
         }
-        if (!notebook && !fmap) gpu_thread_view(0, false, false);
+        if (!notebook && !fmap && !state_waiting) gpu_thread_view(0, false, false);
         swallow = last = 0xFFFF;
         audio_pause();
         return 0;
@@ -1158,7 +1242,7 @@ bool ui_played(void) { return now.in_game != 0; }
 
 void ui_meter(const char lines[6][48]) {
     memcpy(meter, lines, sizeof meter);
-    if (page == SETTINGS && group == 3) changed++;
+    if (page == SETTINGS && group == SYSTEM) changed++;
 }
 
 /* ------------------------------------------------------------------ names and pictures of things */
@@ -2109,8 +2193,26 @@ static void draw_switch(int x, int y, bool on, bool later) {
     if (later) draw_box(on ? x + 27 : x + 7, y + 7, 6, 6, 3, CURSOR);
 }
 
+/* the settings' Estados tab: the slots, each with when it was made */
+static void page_states(void) {
+    for (int i = 0; i < SLOTS; i++) {
+        char info[48], t[24];
+        int y = Y_SETS + 4 + i * 37;
+        bool full = savestate_slot_info(i, info, sizeof info);
+        snprintf(t, sizeof t, "Estado %d", i + 1);
+        art_text(10, y + 5, 1, LEFT, INK, 150, t);
+        art_text(10, y + 20, 1, LEFT, SOFT, 150, full ? info : "vazio");
+        draw_window(166, y + 4, 68, 28);
+        art_text(200, y + 11, 1, CENTER, state_armed == i * 2 ? RED : GREEN, 64, "Salvar");
+        draw_window(238, y + 4, 74, 28);
+        art_text(275, y + 11, 1, CENTER, state_armed == i * 2 + 1 ? RED : full ? INK : SOFT, 70, "Carregar");
+        draw_rect(8, y + 36, 300, 1, SHUT);
+        if (i == state_sel && paused) cursor(4, y, 306, 36);
+    }
+}
+
 static void page_settings(void) {
-    static const char *const name[4] = { "Conforto", "Jogo", "Trapaças", "Sistema" };
+    static const char *const name[GROUPS] = { "Conforto", "Jogo", "Trapaças", "Estados", "Sistema" };
     draw_window(2, Y_SETS, 316, Y_TABS - Y_SETS - 1);
     if (group < 3) {
         int n = groups[group].n;
@@ -2130,6 +2232,9 @@ static void page_settings(void) {
             if (i == lists[SETTINGS].sel) cursor(4, y, 306, 36);
         }
         list_end(SETTINGS);
+    } else if (group == STATES) {
+        lists[SETTINGS].n = 0;
+        page_states();
     } else {
         lists[SETTINGS].n = 0;
         for (int i = 0; i < 6; i++) art_text(12, Y_SETS + 8 + i * 16, 1, LEFT, i ? SOFT : INK, 296, meter[i]);
@@ -2138,10 +2243,10 @@ static void page_settings(void) {
         cursor(6, 164, 308, 40);
     }
     art_ground(0, H_HEAD, 320, Y_SETS - H_HEAD);    /* over a row scrolled half out */
-    for (int g = 0; g < 4; g++) {
-        draw_window(g * 80 + 2, H_HEAD + (g == group ? 1 : 4), 76, Y_SETS - H_HEAD - (g == group ? 0 : 4));
-        art_text(g * 80 + 40, H_HEAD + 8, 1, CENTER, g == group ? INK : SOFT, 74, name[g]);
-        if (g == group) draw_rect(g * 80 + 8, H_HEAD + 21, 64, 2, CURSOR);
+    for (int g = 0; g < GROUPS; g++) {
+        draw_window(g * 64 + 1, H_HEAD + (g == group ? 1 : 4), 62, Y_SETS - H_HEAD - (g == group ? 0 : 4));
+        art_text(g * 64 + 32, H_HEAD + 8, 1, CENTER, g == group ? INK : SOFT, 60, name[g]);
+        if (g == group) draw_rect(g * 64 + 6, H_HEAD + 21, 52, 2, CURSOR);
     }
 }
 

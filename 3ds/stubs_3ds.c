@@ -31,7 +31,29 @@ int  texpack_write_png(const char *path, int w, int h, const uint16_t *px) { (vo
 int g_machine, g_heard, g_machine_probe, g_mirror, g_mirror_park, g_mirror_resume, g_split;
 int g_view2, g_view2_run, g_view2_uploads_only;
 void machine_init(void (*boot)(void)) { (void)boot; }
-void machine_parts(MachineAdd add) { (void)add; }
+/* what a machine keeps (machine.c's list): the save states (savestate.c) take it */
+void machine_parts(MachineAdd add) {
+    mem_machine(add);
+    add("cpu", &g_cpu, sizeof g_cpu);
+    gte_machine(add);
+    sched_machine(add);
+    dma_machine(add);
+    cdrom_machine(add);
+    sio_machine(add);
+    bios_machine(add);
+    memcard_machine(add);
+    spu_machine(add);
+    quick_machine(add);
+    cheats_machine(add);
+    p2_machine(add);
+    snd_thread_machine(add);
+    ui_machine(add);
+    add("gp0_addr", &g_gp0_addr, sizeof g_gp0_addr);
+    add("hud_call", &g_hud_call, sizeof g_hud_call);
+    add("held_call", &g_held_call, sizeof g_held_call);
+    add("item_call", &g_item_call, sizeof g_item_call);
+    add("menu_tile", &g_menu_tile, sizeof g_menu_tile);
+}
 int  machine_vblank(void) { return 0; }
 void machine_farm_frame(CPU *c) { (void)c; }
 void machine_hold(void) {}

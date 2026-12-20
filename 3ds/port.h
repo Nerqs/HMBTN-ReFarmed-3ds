@@ -49,6 +49,12 @@ extern u32 snd_syncs;
 void snd_thread_start(void);
 void snd_thread_stop(void);
 void snd_thread_sync(void);
+void snd_thread_machine(MachineAdd add);           /* what a save state keeps of it */
+void snd_thread_loaded(void);
+void ui_machine(MachineAdd add);                   /* what a save state keeps of the bottom screen's */
+void gpu_thread_state(bool loaded);                /* a save state: VRAM from the chip before, to it after */
+void gpu_pica_state(bool loaded);
+void platform_state_sync(void);                    /* the threads done, before a state is made or put back */
 void snd_thread_report(FILE *f);
 void snd_thread_frame(void);
 

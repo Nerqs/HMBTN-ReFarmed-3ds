@@ -176,7 +176,7 @@ static void end_frame(int frame, int drawn) {
 }
 
 /* ------------------------------------------------------------------ command ring */
-enum { T_GP0 = 1, T_GP1, T_VBLANK, T_FRAME, T_QUIT, T_SCENE, T_VIEW, T_CAMERA };
+enum { T_GP0 = 1, T_GP1, T_VBLANK, T_FRAME, T_QUIT, T_SCENE, T_VIEW, T_CAMERA, T_STATE };
 #define RING 65536u                                   /* words */
 #define MASK (RING - 1)
 #define MAX_PACKET 1024u
@@ -222,6 +222,7 @@ static void worker_main(void *arg) {
         case T_VBLANK: __real_gpu_vblank(); wide_vblank(); break;
         case T_SCENE: wide_scene((int)ring[pos & MASK]); break;
         case T_VIEW: show_view(ring[pos & MASK]); break;
+        case T_STATE: if (hw) gpu_pica_state(ring[pos & MASK] != 0); break;
         case T_CAMERA: {
             union { GpuCam c; uint32_t w[sizeof(GpuCam) / 4]; } u;
             for (uint32_t i = 0; i < n; i++) u.w[i] = ring[(pos + i) & MASK];
@@ -297,6 +298,12 @@ void gpu_thread_sync(void) {
     if (!worker) return;
     publish();
     while (load(&r_pos) != w_pos) wait_progress();
+}
+
+void gpu_thread_state(bool loaded) {
+    if (!worker) { if (hw) gpu_pica_state(loaded); return; }
+    push_cmd(T_STATE, loaded);
+    gpu_thread_sync();
 }
 
 void gpu_thread_view(int dark, bool hold, bool below) {

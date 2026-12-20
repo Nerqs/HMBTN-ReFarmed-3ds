@@ -26,6 +26,10 @@
 #include "gpu.h"
 #include "overlay.h"
 void marks_state_loaded(void);  /* marks.c */
+#ifdef __3DS__
+void platform_state_sync(void);     /* 3ds/platform_3ds.c */
+void gpu_thread_state(bool loaded);
+#endif
 #include <time.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -109,6 +113,10 @@ static int init(void) {
 }
 
 static void snap(uint8_t *b) {
+#ifdef __3DS__
+    platform_state_sync();              /* (the drawing and the sound go on in threads of their own) */
+    gpu_thread_state(false);
+#endif
     music = quick_music_held();
     for (int i = 0; i < nparts; i++) {
         if (part[i].p) memcpy(b + part[i].off, part[i].p, part[i].n);
@@ -118,6 +126,9 @@ static void snap(uint8_t *b) {
 
 static void unsnap(const uint8_t *b) {
     const uint8_t *gs = NULL;
+#ifdef __3DS__
+    platform_state_sync();
+#endif
     for (int i = 0; i < nparts; i++) {
         if (part[i].p) memcpy(part[i].p, b + part[i].off, part[i].n);
         else gpu_load_state(gs = b + part[i].off);

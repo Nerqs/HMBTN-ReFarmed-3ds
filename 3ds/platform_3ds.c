@@ -115,6 +115,8 @@ bool port_defaults_new;
 bool platform_set_binding(const char *key, const char *val) {
     if (!strcmp(key, "defaults")) { defaults_done = atoi(val); return true; }
     if (!strcmp(key, "quit")) { close_at = atoi(val); return true; }
+    if (!strcmp(key, "statetest")) { sscanf(val, "%d:%d", &g_cfg.state_test_at, &g_cfg.state_test_frames); return true; }   /* save, run, load, compare */
+    if (!strcmp(key, "loadstate")) { g_cfg.load_state = atoi(val); return true; }
     if (!strcmp(key, "input")) { parse_script(val); return true; }
     if (!strcmp(key, "auto")) { autoplay = atoi(val); return true; }
     if (!strcmp(key, "shots")) { opt_shots = atoi(val); return true; }
@@ -433,5 +435,13 @@ void port_loaded(void) {
 }
 void platform_first_binding(int pad, int i, char *out, size_t n) { (void)pad; snprintf(out, n, "%s", i < 14 ? buttons[i].name : ""); }
 int platform_poll_quit(void) { return g_quit; }
-void platform_state_loaded(void) {}
+void platform_state_sync(void) {
+    gpu_thread_sync();
+    snd_thread_sync();
+}
+
+void platform_state_loaded(void) {
+    snd_thread_loaded();
+    gpu_thread_state(true);
+}
 void platform_crt(int mode) { (void)mode; }

@@ -186,6 +186,16 @@ void snd_thread_frame(void) {
     put((u32)T_MARK << 28 | (++mark & 0xFFFF));
 }
 
+/* the game's side of it: a state made after snd_thread_sync has nothing queued */
+void snd_thread_machine(MachineAdd add) {
+    add("snd_regs", regs, sizeof regs);
+    add("snd_env", env, sizeof env);
+    add("snd_key_on", key_on, sizeof key_on);
+    add("snd_mark", &mark, sizeof mark);
+}
+
+void snd_thread_loaded(void) { mark_done = mark; }
+
 void snd_thread_report(FILE *f) {
     fprintf(f, "sound thread: ring read %lu of %lu, at %08lX, marks %lu of %lu\n", (unsigned long)r_pos, (unsigned long)w_pos, (unsigned long)ring[r_pos & MASK],
             (unsigned long)mark_done, (unsigned long)mark);
