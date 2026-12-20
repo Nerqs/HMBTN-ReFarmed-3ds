@@ -40,6 +40,7 @@ void gpu_pica_view(int dark, bool hold, bool below);   /* dark 0-16; hold: the t
 const u16 *gpu_pica_low(void);
 const u16 *gpu_pica_top(bool *c24);                     /* testing: the top screen's picture */
 extern const char *volatile pause_text;
+extern const char *volatile below_button;
 
 /* snd_thread.c: the sound unit on core 2 */
 extern int opt_sndthread;

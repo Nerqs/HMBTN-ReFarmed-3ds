@@ -20,6 +20,7 @@
 
 int opt_renderer = 1;
 const char *volatile pause_text = "Pause";
+const char *volatile below_button;                     /* a button in the corner of the game's picture below (ui.c) */
 volatile u32 hw_changes;                 /* vertices drawn into the picture, uploads to it */
 volatile u32 hw_draws, hw_decodes, hw_readbacks, hw_wait;
 volatile float hw_gpu_ms;
@@ -756,19 +757,25 @@ static Tex *label_tex(void) {
     return t;
 }
 
+static void letters(Tex *t, const char *s, float x, float y, float size);
 static void pause_label(Tex *t) {
     const char *s = pause_text;
     int n = (int)strlen(s);
     float x = 200 - (float)n * 8, y = 108;
     window(x - 18, y - 10, (float)n * 16 + 36, 44);
+    letters(t, s, x, y, 16);
+}
+
+/* the game's letters, size points wide (and half again as high); a to z and A to Z only */
+static void letters(Tex *t, const char *s, float x, float y, float size) {
     flush_batch();
     set_env(1, 1);
     C3D_TexBind(0, &t->tex);
     C3D_AlphaTest(true, GPU_GREATER, 0);
-    for (; *s; s++, x += 16) {
+    for (; *s; s++, x += size) {
         int g = *s >= 'a' ? 0x20 + *s - 'a' : *s - 'A';
         float u = (float)((g & 15) * 8), v = (float)((g >> 4) * 12);
-        quad(x, y, x + 16, y + 24, 128, 128, 128, u / 256, 1 - v / 256, (u + 8) / 256, 1 - (v + 12) / 256);
+        quad(x, y, x + size, y + size * 1.5f, 128, 128, 128, u / 256, 1 - v / 256, (u + 8) / 256, 1 - (v + 12) / 256);
     }
     flush_batch();
 }
@@ -964,7 +971,7 @@ void gpu_pica_frame(const GpuDisplay *d, bool show) {
     if (on) touch(d->vram_x, d->vram_y, d->vram_x + d->width, d->vram_y + d->height, false);
     float y0 = (float)d->vram_y, lines = d->height > 240 ? 240 : (float)d->height, top = (float)((240 - (int)lines) / 2);
     bool full = big && buf_wide[d->vram_y >= 240];
-    reserve_vtx(6 * 24);
+    reserve_vtx(6 * 48);                             /* the screens, the pause label and the button below */
     Tex *label = view_dark >= 16 ? label_tex() : NULL;
     if (hold_new && hold_rt) {
         onto(hold_rt, &proj_hold);
@@ -993,6 +1000,13 @@ void gpu_pica_frame(const GpuDisplay *d, bool show) {
         onto(bottom_rt, &proj_bottom);
         quad(0, 0, 320, 240, 0, 0, 0, 0, 0, 0, 0);
         if (on && big) whole(&wide_tex, 0, top, 320, top + lines, 40, y0, 360, y0 + (float)d->height);
+        const char *b = below_button;
+        if (b && label) {                            /* at 216,4 98x30, where ui.c looks for the finger */
+            flush_batch();
+            set_env(0, 0);
+            window(216, 4, 98, 30);
+            letters(label, b, 265 - (float)strlen(b) * 6, 10, 12);
+        }
     }
     flush_batch();
     /* the buffer written next may still be on screen until a VBlank has passed since the last swap */

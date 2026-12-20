@@ -142,6 +142,8 @@ static int notebook_until;
  * while the game's mode is 3; in its step 2 the D-pad moves the camera and circle closes it */
 static volatile enum { FM_OFF, FM_SELECT, FM_START, FM_LEAVE, FM_OPEN, FM_CLOSING } fmap;
 static int fmap_until;
+static bool fmap_back;                              /* closed with its Voltar: the pause, on the crops' page */
+static int fmap_pause;                              /* when: after a picture of the game, which gives this screen back */
 static struct { bool held; int x, y; } finger;      /* the touch of this frame, for moving the map */
 #define GAME_MODE 0x800A047Cu
 #define FMAP_STEP 0x8012DB58u
@@ -762,6 +764,7 @@ static void open_fmap(void) {
     if (!paused && now.in_game + 4 < clock_now) { say("Agora não dá para abrir"); return; }
     if (s16_at(AREA) != 1) { say("O mapa só abre na fazenda, fora de casa"); return; }
     if (paused) resume();
+    fmap_back = false;
     fmap = FM_SELECT;
     fmap_until = clock_now + 60;
     gpu_thread_view(16, true, false);
@@ -771,6 +774,8 @@ static void open_fmap(void) {
 static uint16_t run_fmap(uint16_t pad) {
     u32 f = MEM_R32(MENU_FLAGS);
     bool on = MEM_R32(GAME_MODE) == 3;
+    static int seen = -1;
+    if (seen != (int)fmap) { seen = (int)fmap; LOGI("map %d, flags %08lX, mode %d", seen, (unsigned long)f, (int)on); }
     if (fmap == FM_SELECT) {
         pad = 0;
         if (on) fmap = FM_START;
@@ -779,7 +784,7 @@ static uint16_t run_fmap(uint16_t pad) {
         else if (!(f & MENU_BUSY)) pad = clock_now & 4 ? PAD_SELECT : 0;
     } else if (fmap == FM_START) {
         pad = 0;
-        if (on && MEM_R16(FMAP_STEP) == 2) { fmap = FM_OPEN; gpu_thread_view(16, true, true); changed++; }
+        if (on && MEM_R16(FMAP_STEP) == 2) { fmap = FM_OPEN; below_button = "Voltar"; gpu_thread_view(16, true, true); changed++; }
         else if (on) {}
         else if (clock_now > fmap_until) { fmap = FM_LEAVE; fmap_until = clock_now + 90; }
         else if (f & MENU_OPEN) pad = clock_now & 4 ? PAD_START : 0;
@@ -788,6 +793,7 @@ static uint16_t run_fmap(uint16_t pad) {
         if (!(f & (MENU_OPEN | MENU_BUSY)) || clock_now > fmap_until) { fmap = FM_OFF; gpu_thread_view(0, false, false); say("Não deu para abrir o mapa"); }
         else if (f & MENU_OPEN) pad = clock_now & 4 ? PAD_CIRCLE : 0;
     } else if (fmap == FM_OPEN && !on) {
+        below_button = NULL;
         gpu_thread_view(16, true, false);
         gpu_thread_sync();
         fmap = FM_CLOSING;
@@ -800,7 +806,14 @@ static uint16_t run_fmap(uint16_t pad) {
         int cx = (s32)MEM_R32(FMAP_STEP + 12), cy = (s32)MEM_R32(FMAP_STEP + 20);
         pad &= (uint16_t)(PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT | PAD_CROSS | PAD_CIRCLE);
         if (pad & PAD_CROSS) pad = (uint16_t)((pad & ~PAD_CROSS) | PAD_CIRCLE);
-        if (finger.held && !was) { tx = cx; ty = cy; }
+        static bool on_button;                      /* the finger came down on Voltar */
+        if (finger.held && !was) { tx = cx; ty = cy; on_button = in(finger.x, finger.y, 212, 0, 108, 40); }
+        if (on_button) {
+            if (!finger.held && was) { fmap_back = true; on_button = false; }   /* let go: close it as B does */
+            was = finger.held;
+            return 0;
+        }
+        if (fmap_back) return clock_now & 4 ? PAD_CIRCLE : 0;
         if (finger.held && was) {
             tx -= (finger.x - lx) * 200 / 7;
             ty += (finger.y - ly) * 200 / 7;
@@ -820,8 +833,9 @@ static uint16_t run_fmap(uint16_t pad) {
         else if (f & MENU_BUSY) {}
         else {
         fmap = FM_OFF;
-        gpu_thread_view(0, false, false);
         changed++;
+        gpu_thread_view(0, false, false);
+        if (fmap_back) fmap_pause = clock_now + 3;
         }
     }
     return pad;
@@ -862,6 +876,7 @@ uint16_t ui_buttons(uint16_t pad) {
     fresh &= (uint16_t)~swallow;
     if (notebook) return run_notebook(pad);
     if (fmap) return run_fmap(pad);
+    if (fmap_pause && clock_now >= fmap_pause) { fmap_pause = 0; pause_game(CROPS); LOGI("map closed: paused %d, page %d", (int)paused, page); }
     bool control = now.in_game && now.in_game + 4 >= clock_now;
     if (control && fresh & (PAD_START | PAD_SELECT)) pause_game(fresh & PAD_SELECT ? MAP : -1);
     if (paused) {
