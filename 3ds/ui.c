@@ -138,6 +138,13 @@ static Thread painter;
 static volatile bool paused;
 static volatile enum { NB_OFF, NB_OPENING, NB_OPEN, NB_CLOSING } notebook;   /* the game's own START menu, on this screen */
 static int notebook_until;
+/* the game's whole-farm map (SELECT, then START outside on the farm), on this screen: oGF_FARM_80120A2C runs it
+ * while the game's mode is 3; in its step 2 the D-pad moves the camera and circle closes it */
+static volatile enum { FM_OFF, FM_SELECT, FM_START, FM_LEAVE, FM_OPEN, FM_CLOSING } fmap;
+static int fmap_until;
+static struct { bool held; int x, y; } finger;      /* the touch of this frame, for moving the map */
+#define GAME_MODE 0x800A047Cu
+#define FMAP_STEP 0x8012DB58u
 
 static void open_page(int p);
 static void show_thing(const Thing *t) { shown_thing = *t; shown_at = tick; shown_for = TEXT_TICKS; changed++; }
@@ -519,6 +526,7 @@ static void open_person(int i) { person = i < 0 ? -1 : i % BORN; liked_sel = 0; 
 static void resume(void);
 static void pause_game(int at);
 static void open_notebook(void);
+static void open_fmap(void);
 
 /* the rucksack as the game draws it: what is in hand on the left, the places on the right, a text below */
 #define SLOT 32
@@ -579,6 +587,7 @@ static void tap(int x, int y) {                     /* let go without having dra
         if (i < n) { lists[ANIMALS].sel = i; beast = rec[i]; changed++; }
     }
     else if (page == FARM && in(x, y, 222, Y_BOOK, 88, 34)) open_notebook();
+    else if (page == CROPS && (in(x, y, 104, H_HEAD + 3, 86, 20) || in(x, y, 6, H_HEAD + 21, 182, 102))) open_fmap();
     else if (page == SETTINGS && y < Y_SETS) set_group(x / 80);
     else if (page == SETTINGS && group == 3) { if (in(x, y, 8, 166, 304, 36)) all_off(); }
     else if (page == SETTINGS && lists[SETTINGS].row) { lists[SETTINGS].sel = (y - lists[SETTINGS].top + lists[SETTINGS].scroll) / lists[SETTINGS].row; tap_patch(lists[SETTINGS].sel); }
@@ -696,6 +705,9 @@ static void pressed(u32 k) {                        /* only while paused */
     } else if (page == FARM) {
         if (k & KEY_A) open_notebook();
         if (dy) step_list(dy);
+    } else if (page == CROPS) {
+        if (k & (KEY_A | KEY_Y)) open_fmap();
+        if (dy) step_list(dy);
     } else {
         if (page == SETTINGS && dx) set_group(group + dx);
         if (page == PEOPLE && person >= 0 && dx) { lists[PEOPLE].sel = (person + dx + BORN) % BORN; open_person(lists[PEOPLE].sel); }
@@ -720,7 +732,7 @@ static void pressed(u32 k) {                        /* only while paused */
 
 /* ------------------------------------------------------------------ the pause */
 static void pause_game(int at) {
-    if (now.in_game + 4 < clock_now || job.step || duo.on || notebook) { say("Agora não dá para pausar"); return; }
+    if (now.in_game + 4 < clock_now || job.step || duo.on || notebook || fmap) { say("Agora não dá para pausar"); return; }
     if (at >= 0) open_page(at);
     memset(&plan, 0, sizeof plan);
     paused = true;
@@ -744,6 +756,75 @@ static void open_notebook(void) {
     notebook = NB_OPENING;
     notebook_until = clock_now + 40;
     gpu_thread_view(16, true, false);
+}
+
+static void open_fmap(void) {
+    if (!paused && now.in_game + 4 < clock_now) { say("Agora não dá para abrir"); return; }
+    if (s16_at(AREA) != 1) { say("O mapa só abre na fazenda, fora de casa"); return; }
+    if (paused) resume();
+    fmap = FM_SELECT;
+    fmap_until = clock_now + 60;
+    gpu_thread_view(16, true, false);
+}
+
+/* SELECT opens the world map, START on it the farm's; the finger or the D-pad moves it, B or A closes it */
+static uint16_t run_fmap(uint16_t pad) {
+    u32 f = MEM_R32(MENU_FLAGS);
+    bool on = MEM_R32(GAME_MODE) == 3;
+    if (fmap == FM_SELECT) {
+        pad = 0;
+        if (on) fmap = FM_START;
+        else if (f & MENU_OPEN) { fmap = FM_START; fmap_until = clock_now + 90; }
+        else if (clock_now > fmap_until && !(f & MENU_BUSY)) { fmap = FM_OFF; gpu_thread_view(0, false, false); say("Não deu para abrir o mapa"); }
+        else if (!(f & MENU_BUSY)) pad = clock_now & 4 ? PAD_SELECT : 0;
+    } else if (fmap == FM_START) {
+        pad = 0;
+        if (on && MEM_R16(FMAP_STEP) == 2) { fmap = FM_OPEN; gpu_thread_view(16, true, true); changed++; }
+        else if (on) {}
+        else if (clock_now > fmap_until) { fmap = FM_LEAVE; fmap_until = clock_now + 90; }
+        else if (f & MENU_OPEN) pad = clock_now & 4 ? PAD_START : 0;
+    } else if (fmap == FM_LEAVE) {                  /* the world map opened, the farm's did not: close it */
+        pad = 0;
+        if (!(f & (MENU_OPEN | MENU_BUSY)) || clock_now > fmap_until) { fmap = FM_OFF; gpu_thread_view(0, false, false); say("Não deu para abrir o mapa"); }
+        else if (f & MENU_OPEN) pad = clock_now & 4 ? PAD_CIRCLE : 0;
+    } else if (fmap == FM_OPEN && !on) {
+        gpu_thread_view(16, true, false);
+        gpu_thread_sync();
+        fmap = FM_CLOSING;
+        changed++;
+    } else if (fmap == FM_OPEN) {
+        /* the finger sets where the camera should go, 200 of it for 7 points of picture, so that the picture
+         * follows it; the D-pad then takes it there (the game moves 200 a frame of its own, every second one here) */
+        static int tx, ty, lx, ly;
+        static bool was, going;                     /* (it goes on to where the finger left it) */
+        int cx = (s32)MEM_R32(FMAP_STEP + 12), cy = (s32)MEM_R32(FMAP_STEP + 20);
+        pad &= (uint16_t)(PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT | PAD_CROSS | PAD_CIRCLE);
+        if (pad & PAD_CROSS) pad = (uint16_t)((pad & ~PAD_CROSS) | PAD_CIRCLE);
+        if (finger.held && !was) { tx = cx; ty = cy; }
+        if (finger.held && was) {
+            tx -= (finger.x - lx) * 200 / 7;
+            ty += (finger.y - ly) * 200 / 7;
+            tx = tx < -800 ? -800 : tx > 10000 ? 10000 : tx;
+            ty = ty < -7200 ? -7200 : ty > 400 ? 400 : ty;
+        }
+        was = finger.held; lx = finger.x; ly = finger.y;
+        if (finger.held) going = true;
+        if (going && !(pad & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT))) {
+            going = finger.held || cx - tx > 100 || tx - cx > 100 || ty - cy > 100 || cy - ty > 100;
+            if (cx - tx > 100) pad |= PAD_LEFT; else if (tx - cx > 100) pad |= PAD_RIGHT;
+            if (ty - cy > 100) pad |= PAD_UP; else if (cy - ty > 100) pad |= PAD_DOWN;
+        }
+    } else if (fmap == FM_CLOSING && !on) {        /* the game goes back to the world map: close that too */
+        pad = 0;
+        if (f & MENU_OPEN) pad = clock_now & 4 ? PAD_CIRCLE : 0;
+        else if (f & MENU_BUSY) {}
+        else {
+        fmap = FM_OFF;
+        gpu_thread_view(0, false, false);
+        changed++;
+        }
+    }
+    return pad;
 }
 
 /* the game's menu goes through: a black fade, the menu, a black fade, the world */
@@ -780,6 +861,7 @@ uint16_t ui_buttons(uint16_t pad) {
     pad &= (uint16_t)~swallow;
     fresh &= (uint16_t)~swallow;
     if (notebook) return run_notebook(pad);
+    if (fmap) return run_fmap(pad);
     bool control = now.in_game && now.in_game + 4 >= clock_now;
     if (control && fresh & (PAD_START | PAD_SELECT)) pause_game(fresh & PAD_SELECT ? MAP : -1);
     if (paused) {
@@ -796,7 +878,7 @@ uint16_t ui_buttons(uint16_t pad) {
             if (paused) touch((hidKeysHeld() & KEY_TOUCH) != 0, t.px, t.py);
             ui_tick();
         }
-        if (!notebook) gpu_thread_view(0, false, false);
+        if (!notebook && !fmap) gpu_thread_view(0, false, false);
         swallow = last = 0xFFFF;
         audio_pause();
         return 0;
@@ -1052,7 +1134,8 @@ void ui_frame(int frame, bool held, int x, int y) {
     follow_plan();
     if (job.step && frame > job.until) { plan.on = false; give_up(job.step == STOW ? "Não dá para guardar este item agora" : "Não deu para trocar agora"); }
     ui_tick();
-    if (!notebook) touch(held, x, y);
+    finger.held = held; finger.x = x; finger.y = y;
+    if (!notebook && !fmap) touch(held, x, y);
 }
 
 bool ui_played(void) { return now.in_game != 0; }
@@ -1705,6 +1788,8 @@ static void page_crops(void) {
     bool ripe = false, wet;
     draw_window(2, H_HEAD + 1, 190, H_PAGE - 2);
     art_text(10, H_HEAD + 6, 1, LEFT, INK, 0, "Seu campo");
+    draw_window(104, H_HEAD + 3, 86, 20);
+    art_text(147, H_HEAD + 6, 1, CENTER, INK, 80, "Ver mapa");
     draw_rect(6, H_HEAD + 21, 182, 102, SOFT);
     for (u32 i = 0; i < 45 * 25 + 49; i++) {        /* the field, then the hothouse */
         bool house = i >= 45 * 25;
@@ -2153,11 +2238,12 @@ static void painter_main(void *arg) {
     while (!g_cfg.disc_path[0] && !quit) svcSleepThread(50000000);   /* the game looks for its disc first */
     if (!quit) { art_start(); tastes_load(); }
     while (!quit) {
-        if (changed != done && (notebook != NB_OPEN || shot)) {
+        bool big = notebook == NB_OPEN || fmap == FM_OPEN;     /* the game's picture is on this screen */
+        if (changed != done && (!big || shot)) {
             done = changed;
             int s = shot;
             paint();
-            if (notebook != NB_OPEN) draw_show();
+            if (!big) draw_show();
             if (s) {
                 char path[80];
                 snprintf(path, sizeof path, DATA_DIR "ui_%06d.bmp", s);
