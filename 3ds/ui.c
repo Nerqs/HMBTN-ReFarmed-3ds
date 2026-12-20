@@ -320,11 +320,15 @@ static volatile bool say_start = true;
 static void look_for_demo(void) {
     static uint32_t draws;
     static int title_frame;
+    static bool chosen;                 /* a diary was picked since the title: bit 0 of 80070C88 also comes in
+                                         * saved diaries (one of the game's own marks), so it is no demo then */
     bool diary = (MEM_R32(0x8006C844) & 0x4000) != 0, title = g_title_draws != draws, d = demo;
     draws = g_title_draws;
     if (title) title_frame = clock_now;
+    if (diary) chosen = true;
+    else if (title) chosen = false;
     if (title || diary) { now.in_game = 0; d = false; }
-    else if (farm_frame + 10 >= clock_now) d = (MEM_R32(0x80070C88) & 1) != 0;
+    else if (farm_frame + 10 >= clock_now) d = !chosen && (MEM_R32(0x80070C88) & 1) != 0;
     if (d) now.in_game = 0;
     tastes_frame(clock_now, title, !d && now.in_game && now.in_game + 4 >= clock_now);
     bool s = !diary && title_frame + 30 >= clock_now;
