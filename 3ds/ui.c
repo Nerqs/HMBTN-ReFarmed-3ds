@@ -512,7 +512,9 @@ static void all_off(void) {
     say("Todos os patches foram desligados");
 }
 
-static void open_page(int p) { page = p; for_x = false; shown_thing.id = 0; place_sel = person = -1; changed++; }
+static u32 beast;                                   /* the animals' page: the one whose card is open */
+static int animals(u32 rec[32]);
+static void open_page(int p) { page = p; beast = 0; for_x = false; shown_thing.id = 0; place_sel = person = -1; changed++; }
 static void open_person(int i) { person = i < 0 ? -1 : i % BORN; liked_sel = 0; lists[LIKES].scroll = 0; changed++; }
 static void resume(void);
 static void pause_game(int at);
@@ -569,6 +571,12 @@ static void tap(int x, int y) {                     /* let go without having dra
     else if (page == PEOPLE && lists[PEOPLE].row && in(x, y, 4, lists[PEOPLE].top, 304, lists[PEOPLE].h)) {
         int i = (y - lists[PEOPLE].top + lists[PEOPLE].scroll) / lists[PEOPLE].row;
         if (i < BORN) { lists[PEOPLE].sel = i; open_person(i); }
+    }
+    else if (page == ANIMALS && beast) { if (in(x, y, X_BACK - 12, H_HEAD, 320, 30)) { beast = 0; changed++; } }
+    else if (page == ANIMALS && lists[ANIMALS].row && in(x, y, 4, lists[ANIMALS].top, 304, lists[ANIMALS].h)) {
+        u32 rec[32];
+        int n = animals(rec), i = (y - lists[ANIMALS].top + lists[ANIMALS].scroll) / lists[ANIMALS].row;
+        if (i < n) { lists[ANIMALS].sel = i; beast = rec[i]; changed++; }
     }
     else if (page == FARM && in(x, y, 222, Y_BOOK, 88, 34)) open_notebook();
     else if (page == SETTINGS && y < Y_SETS) set_group(x / 80);
@@ -663,6 +671,7 @@ static void pressed(u32 k) {                        /* only while paused */
         return;
     }
     if (k & KEY_B && page == PEOPLE && person >= 0) { open_person(-1); return; }
+    if (k & KEY_B && page == ANIMALS && beast) { beast = 0; changed++; return; }
     if (k & (KEY_START | KEY_B)) { resume(); return; }
     if (k & (KEY_L | KEY_ZL)) { open_page((page + PAGES - 1) % PAGES); return; }
     if (k & (KEY_R | KEY_ZR)) { open_page((page + 1) % PAGES); return; }
@@ -678,6 +687,12 @@ static void pressed(u32 k) {                        /* only while paused */
     } else if (page == MAP) {
         if (dx | dy) step_place(dx, dx ? 0 : dy);
         else if (k & KEY_A) { if (place_sel < 0) step_place(0, 0); else { place_sel = -1; changed++; } }
+    } else if (page == ANIMALS) {
+        u32 rec[32];
+        int n = animals(rec);
+        if (beast && dx && n) { int i = lists[ANIMALS].sel = (lists[ANIMALS].sel + dx + n) % n; beast = rec[i]; changed++; }
+        else if (!beast && k & KEY_A && lists[ANIMALS].sel < n) { beast = rec[lists[ANIMALS].sel]; changed++; }
+        else if (!beast && dy) step_list(dy);
     } else if (page == FARM) {
         if (k & KEY_A) open_notebook();
         if (dy) step_list(dy);
@@ -1484,36 +1499,187 @@ static void list_end(int p) {
 
 unsigned animal_cares(uint32_t rec);                /* runtime/marks.c */
 
-static void page_animals(void) {
-    static const char *const care[5] = { "conversar", "escovar", "ordenhar", "tosquiar", "alimentar" };
-    u32 rec[32];
+/* the animals: cows and sheep 20 x 184 bytes at 800749F4, hens 10 x 180 at 800742EC, the dog, the horse.
+ * +0 the kind, +4 the name, +22 the affection (0-255, a heart every 25), +48 the area's kind (5 the barn,
+ * 4 the hen house, 1 the farm), +52 the flags (2 talked to, 4 brushed, 8 milked / sheared, 1 a hen fed;
+ * 0x02000000 a hen not yet out of its egg), +174 the days sick (the night adds one: 800E08B0), +178 the
+ * days with young (the night adds one; at 21 it is born, 800E0950), +180 the wool (ready from 7) */
+#define DOG_REC 0x800759E4u
+#define HORSE_REC 0x80075AD4u
+#define HERD 0x800749F4u
+#define HENS 0x800742ECu
+static const char *const cares_pt[5] = { "Conversa", "Escova", "Ordenha", "Tosa", "Comida" };
+
+static int animals(u32 rec[32]) {
     int n = 0;
-    if (MEM_R16(0x800759E4u)) rec[n++] = 0x800759E4u;
-    if (MEM_R16(0x80075AD4u)) rec[n++] = 0x80075AD4u;
-    for (u32 i = 0; i < 20; i++) if (MEM_R16(0x800749F4u + i * 184)) rec[n++] = 0x800749F4u + i * 184;
-    for (u32 i = 0; i < 10; i++) if (MEM_R16(0x800742ECu + i * 180) && !(MEM_R32(0x800742ECu + i * 180 + 52) & 0x02000000)) rec[n++] = 0x800742ECu + i * 180;
+    if (MEM_R16(DOG_REC)) rec[n++] = DOG_REC;
+    if (MEM_R16(HORSE_REC)) rec[n++] = HORSE_REC;
+    for (u32 i = 0; i < 20; i++) if (MEM_R16(HERD + i * 184)) rec[n++] = HERD + i * 184;
+    for (u32 i = 0; i < 10; i++) if (MEM_R16(HENS + i * 180) && !(MEM_R32(HENS + i * 180 + 52) & 0x02000000)) rec[n++] = HENS + i * 180;
+    return n;
+}
+
+/* what the kind is called, its icon */
+static const char *beast_kind(u32 rec, int *u, int *v) {
+    int kind = MEM_R16(rec);
+    *u = 96; *v = 109;
+    if (rec == DOG_REC) return "Cachorro";
+    if (rec == HORSE_REC) { *u = 96; *v = 47; return kind == 351 ? "Cavalo" : "Potro"; }
+    if (rec >= HENS && rec < HENS + 10 * 180) { *u = kind == 266 ? 216 : 192; *v = kind == 266 ? 140 : 47; return kind == 266 ? "Pintinho" : "Galinha"; }
+    if (kind >= 356 && kind <= 358) { *u = 48; *v = 0; return kind == 356 ? "Cordeiro" : "Ovelha"; }
+    *u = 72; *v = 47;
+    return kind == 352 ? "Bezerro" : kind == 353 ? "Novilha" : "Vaca";
+}
+
+/* the cares that count for it today (bit 0 talk, 1 brush, 2 milk, 3 shear, 4 feed) and those already done */
+static unsigned beast_cares(u32 rec, unsigned *done) {
+    unsigned need = animal_cares(rec), all = need;
+    int kind = MEM_R16(rec);
+    u32 f = MEM_R32(rec + 52);
+    if (rec == DOG_REC) all = 1;
+    else if (rec == HORSE_REC) all = kind == 351 ? 2 : 3;
+    else if (rec >= HENS && rec < HENS + 10 * 180) all = kind == 265 ? 16 : 0;
+    else {
+        all = 3;
+        bool well = !MEM_R16(rec + 174) && !MEM_R16(rec + 178);
+        if (kind == 354 && (well || f & 8)) all |= 4;
+        if (kind == 357 && (f & 8 || (well && MEM_R16(rec + 180) >= 7))) all |= 8;
+    }
+    *done = all & ~need;
+    return all;
+}
+
+static const char *beast_place(u32 rec) {
+    int a = s16_at(rec + 48);
+    if (rec == DOG_REC || rec == HORSE_REC) return a == 1 ? "Na fazenda" : a == 0 ? "Em casa" : "Por aí";
+    return a == 5 ? "No celeiro" : a == 4 ? "No galinheiro" : a == 1 ? "Solto no pasto" : "Fora";
+}
+
+static void care_chips(int x, int y, unsigned all, unsigned done) {
+    for (int k = 0; k < 5; k++) {
+        if (!(all >> k & 1)) continue;
+        bool ok = done >> k & 1;
+        int w = (int)strlen(cares_pt[k]) * 7 + 18;
+        draw_box(x, y, w, 15, 5, ok ? RGB(200, 228, 170) : RGB(250, 206, 190));
+        art_text(x + 5, y + 2, 1, LEFT, ok ? GREEN : RED, w, ok ? "+" : "!");
+        art_text(x + 13, y + 2, 1, LEFT, ok ? GREEN : RED, w, cares_pt[k]);
+        x += w + 4;
+    }
+}
+
+static void beast_card(u32 rec) {
+    char t[96], name[24];
+    int u, v, aff = s16_at(rec + 22);
+    const char *kind = beast_kind(rec, &u, &v);
+    u16 g[8];
+    for (u32 k = 0; k < 8; k++) g[k] = (u16)MEM_R16(rec + 4 + k * 2);
+    if (!plain(g, 8, name, sizeof name)) snprintf(name, sizeof name, "Sem nome");
+    draw_window(2, H_HEAD + 1, 316, H_PAGE - 2);
+    MENU_ICON(8, H_HEAD + 6, u, v);
+    art_text(38, H_HEAD + 6, 1, LEFT, INK, 150, name);
+    art_text(38, H_HEAD + 19, 1, LEFT, SOFT, 150, kind);
+    draw_well(X_BACK, H_HEAD + 5, 64, 20, WELL);
+    art_text(X_BACK + 32, H_HEAD + 9, 1, CENTER, INK, 60, "Voltar");
+    int y = H_HEAD + 38;
+    aff = aff < 0 ? 0 : aff > 255 ? 255 : aff;
+    draw_hearts(10, y + 2, aff);
+    if (aff >= 250) snprintf(t, sizeof t, "Afeto %d de 255: corações cheios", aff);
+    else snprintf(t, sizeof t, "Afeto %d de 255: faltam %d para %d coraç%s", aff, (aff / 25 + 1) * 25 - aff, aff / 25 + 1, aff < 25 ? "ão" : "ões");
+    art_text(10, y + 14, 1, LEFT, INK, 300, t);
+    y += 32;
+    art_text(10, y, 1, LEFT, SOFT, 0, "Onde está");
+    art_text(100, y, 1, LEFT, INK, 210, beast_place(rec));
+    y += 16;
+    art_text(10, y, 1, LEFT, SOFT, 0, "Estado");
+    bool herd = rec >= HERD && rec < HERD + 20 * 184;
+    int sick = herd ? s16_at(rec + 174) : 0, young = herd ? s16_at(rec + 178) : 0;
+    if (sick > 0) snprintf(t, sizeof t, "Doente há %d dia%s: dê o remédio", sick, sick > 1 ? "s" : "");
+    else if (young > 0 && young < 21) snprintf(t, sizeof t, "Esperando filhote: nasce em %d dia%s", 21 - young, 21 - young > 1 ? "s" : "");
+    else snprintf(t, sizeof t, "Saudável");
+    art_text(100, y, 1, LEFT, sick > 0 ? RED : INK, 210, t);
+    y += 16;
+    if (herd && MEM_R16(rec) == 357) {
+        int wool = s16_at(rec + 180);
+        art_text(10, y, 1, LEFT, SOFT, 0, "Lã");
+        if (wool >= 7) snprintf(t, sizeof t, "Pronta para tosar");
+        else snprintf(t, sizeof t, "Pronta em %d dia%s", 7 - wool, 7 - wool > 1 ? "s" : "");
+        art_text(100, y, 1, LEFT, wool >= 7 ? GREEN : INK, 210, t);
+        y += 16;
+    }
+    unsigned done, all = beast_cares(rec, &done);
+    art_text(10, y + 3, 1, LEFT, SOFT, 0, "Hoje");
+    if (all) care_chips(100, y, all, done);
+    else art_text(100, y + 3, 1, LEFT, INK, 210, "Nada a fazer");
+    y += 22;
+    const char *tip = NULL;
+    if (sick > 0) tip = "Remédio: na loja de animais. Doente não dá leite nem lã.";
+    else if (all & ~done & 1) tip = "Conversar todo dia é o que mais sobe o afeto.";
+    else if (all & ~done & 2) tip = "Use a escova: o afeto sobe e ele fica feliz.";
+    else if (all & ~done & 16) tip = "Ponha ração no comedouro do galinheiro.";
+    else if (herd && s16_at(rec + 48) == 1) tip = "Lembre de recolher ao celeiro se chover ou à noite.";
+    else if (!(all & ~done)) tip = "Tudo feito hoje. Amanhã tem mais!";
+    if (tip) art_text(10, y, 1, LEFT, SOFT, 300, tip);
+}
+
+static void page_animals(void) {
+    u32 rec[32];
+    char t[96];
+    int n = animals(rec);
+    if (beast) {
+        int i = 0;
+        while (i < n && rec[i] != beast) i++;
+        if (i < n) { beast_card(beast); return; }
+        beast = 0;
+    }
     draw_window(2, H_HEAD + 1, 316, H_PAGE - 2);
     if (!n) { art_text(160, 110, 1, CENTER, SOFT, 0, "Você ainda não tem animais"); lists[ANIMALS].n = 0; return; }
-    for (int i = list_begin(ANIMALS, n, 42, H_HEAD + 3, Y_TABS - 3); i < n; i++) {
-        int y = lists[ANIMALS].top + i * 42 - lists[ANIMALS].scroll, kind = MEM_R16(rec[i]), u = 96, v = 109;    /* the dog */
-        if (y >= LIST_END(ANIMALS)) break;
-        if (kind == 350 || kind == 351) { u = 96; v = 47; }
-        else if (kind == 265) { u = 192; v = 47; }
-        else if (kind == 266) { u = 216; v = 140; }
-        else if (kind >= 352 && kind <= 355) { u = 72; v = 47; }
-        else if (kind >= 356 && kind <= 358) { u = 48; v = 0; }
-        char name[24], t[80] = "";
+    int herd = 0, hens = 0, out = 0, left = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned done, all = beast_cares(rec[i], &done);
+        if (all & ~done) left++;
+        if (rec[i] >= HERD && rec[i] < HERD + 20 * 184) { herd++; if (s16_at(rec[i] + 48) == 1) out++; }
+        if (rec[i] >= HENS && rec[i] < HENS + 10 * 180 && MEM_R16(rec[i]) == 265) { hens++; if (s16_at(rec[i] + 48) == 1) out++; }
+    }
+    int x = 10, y = H_HEAD + 9;                     /* what is in store, how many days it lasts */
+    if (herd) {
+        int f = s16_at(MATERIALS + 2), d = f / herd;
+        MENU_ICON(x, y - 6, 168, 109);
+        snprintf(t, sizeof t, "Feno %d dia%s", d, d == 1 ? "" : "s");
+        x += 26 + art_text(x + 26, y, 1, LEFT, d < 2 ? RED : INK, 90, t) + 8;
+    }
+    if (hens) {
+        int f = s16_at(MATERIALS + 8), d = f / hens;
+        MENU_ICON(x, y - 6, 48, 47);
+        snprintf(t, sizeof t, "Ração %d dia%s", d, d == 1 ? "" : "s");
+        x += 26 + art_text(x + 26, y, 1, LEFT, d < 2 ? RED : INK, 90, t) + 8;
+    }
+    if (left == 1) snprintf(t, sizeof t, "1 animal precisa de cuidado hoje");
+    else if (left) snprintf(t, sizeof t, "%d animais precisam de cuidado hoje", left);
+    else snprintf(t, sizeof t, "Todos cuidados hoje");
+    art_text(10, y + 20, 1, LEFT, left ? RED : GREEN, 200, t);
+    if (out) {
+        snprintf(t, sizeof t, out == 1 ? "1 solto no pasto" : "%d soltos no pasto", out);
+        art_text(308, y + 20, 1, RIGHT, SOFT, 96, t);
+    }
+    draw_rect(8, H_HEAD + 44, 298, 1, SHUT);
+    for (int i = list_begin(ANIMALS, n, 40, H_HEAD + 46, Y_TABS - 3); i < n; i++) {
+        int yy = lists[ANIMALS].top + i * 40 - lists[ANIMALS].scroll, u, v;
+        if (yy >= LIST_END(ANIMALS)) break;
+        const char *kind = beast_kind(rec[i], &u, &v);
+        char name[24];
         u16 g[8];
         for (u32 k = 0; k < 8; k++) g[k] = (u16)MEM_R16(rec[i] + 4 + k * 2);
         if (!plain(g, 8, name, sizeof name)) snprintf(name, sizeof name, "Sem nome");
-        MENU_ICON(8, y + 8, u, v);
-        art_text(40, y + 8, 1, LEFT, INK, 120, name);
-        draw_hearts(210, y + 10, MEM_R16(rec[i] + 22));
-        unsigned need = animal_cares(rec[i]);
-        for (int k = 0; k < 5; k++) if (need >> k & 1) { strcat(t, t[0] ? ", " : "Falta: "); strcat(t, care[k]); }
-        art_text(40, y + 23, 1, LEFT, need ? RED : GREEN, 266, need ? t : "Cuidado por hoje");
-        draw_rect(8, y + 41, 298, 1, SHUT);
-        if (i == lists[ANIMALS].sel) cursor(4, y, 304, 41);
+        MENU_ICON(8, yy + 6, u, v);
+        int w = art_text(40, yy + 4, 1, LEFT, INK, 110, name);
+        art_text(46 + w, yy + 4, 1, LEFT, SOFT, 150 - w, kind);
+        draw_hearts(214, yy + 6, MEM_R16(rec[i] + 22));
+        unsigned done, all = beast_cares(rec[i], &done);
+        int sick = rec[i] >= HERD && rec[i] < HERD + 20 * 184 ? s16_at(rec[i] + 174) : 0;
+        if (sick > 0) art_text(40, yy + 21, 1, LEFT, RED, 260, "Doente: toque para ver");
+        else if (all) care_chips(40, yy + 19, all, done);
+        draw_rect(8, yy + 39, 298, 1, SHUT);
+        if (i == lists[ANIMALS].sel) cursor(4, yy, 304, 39);
     }
     list_end(ANIMALS);
 }
