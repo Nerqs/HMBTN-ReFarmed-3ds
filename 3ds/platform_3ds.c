@@ -115,7 +115,7 @@ bool port_defaults_new;
 bool platform_set_binding(const char *key, const char *val) {
     if (!strcmp(key, "defaults")) { defaults_done = atoi(val); return true; }
     if (!strcmp(key, "quit")) { close_at = atoi(val); return true; }
-    if (!strcmp(key, "statetest")) { sscanf(val, "%d:%d", &g_cfg.state_test_at, &g_cfg.state_test_frames); return true; }   /* save, run, load, compare */
+    if (!strcmp(key, "statetest")) { sscanf(val, "%d:%d", &g_cfg.state_test_at, &g_cfg.state_test_frames); opt_soundfill = 0; return true; }   /* save, run, load, compare (the sound exact) */
     if (!strcmp(key, "loadstate")) { g_cfg.load_state = atoi(val); return true; }
     if (!strcmp(key, "input")) { parse_script(val); return true; }
     if (!strcmp(key, "auto")) { autoplay = atoi(val); return true; }
@@ -125,6 +125,7 @@ bool platform_set_binding(const char *key, const char *val) {
     if (!strcmp(key, "pica")) { opt_renderer = atoi(val); return true; }
     if (!strcmp(key, "wide")) return true;      /* (always, now) */
     if (!strcmp(key, "sndthread")) { opt_sndthread = atoi(val); return true; }
+    if (!strcmp(key, "soundfill")) { opt_soundfill = atoi(val); return true; }      /* 0: exact sound, for tests */
     if (!strcmp(key, "gputhread")) { opt_thread = atoi(val); return true; }
     return ui_script(key, val);
 }
@@ -267,7 +268,7 @@ int platform_init(void) {
     rename(DATA_DIR "perf.csv", DATA_DIR "perf.old");
     threadCreate(watchdog, NULL, 32 * 1024, 0x2D, gpu_core >= 0 ? 2 : 0, true);
     perf = fopen(DATA_DIR "perf.csv", "w");
-    if (perf) fprintf(perf, "snd_ms,pica_ms,draws,decodes,readbacks,pica_wait_ms,better3d,mids,frame,fps,work_ms,work_max_ms,game_ms,spu_ms,cd_ms,wait_ms,gpu_ms,present_ms,shown,gaps,func\n");
+    if (perf) fprintf(perf, "snd_ms,pica_ms,draws,decodes,readbacks,pica_wait_ms,better3d,mids,frame,fps,work_ms,work_max_ms,game_ms,spu_ms,cd_ms,wait_ms,gpu_ms,present_ms,shown,gaps,func,filled\n");
     ready = 1;
     work_start = next_frame = sec_start = svcGetSystemTick();
     return 0;
@@ -320,8 +321,8 @@ static void update_stats(int frame) {
     ui_meter(m);
     ld = a; lc = b; lr = r; lw = w; last_snd = sn;
     if (perf) {
-        fprintf(perf, "%d,%.1f,%.2f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%lu,%08lX\n", frame, fps, work, ms(t_work_max),
-                game, spu, cd, wait, gpu, pre, shown, (unsigned long)audio_gaps, (unsigned long)g_cpu.cur_func);
+        fprintf(perf, "%d,%.1f,%.2f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%lu,%08lX,%lu\n", frame, fps, work, ms(t_work_max),
+                game, spu, cd, wait, gpu, pre, shown, (unsigned long)audio_gaps, (unsigned long)g_cpu.cur_func, (unsigned long)snd_filled);
         static int lines;
         if (++lines % 5 == 0) fflush(perf);
     }
@@ -389,7 +390,9 @@ void platform_frame(void) {
     ui_frame(frame, (hidKeysHeld() & KEY_TOUCH) != 0, t.px, t.py);
     u64 before = svcGetSystemTick();
     paused = true; main_stage = "pause";
+    snd_quiet = true;
     pad = ui_buttons(pad);
+    snd_quiet = false;
     paused = false;
     u64 after = svcGetSystemTick();
     if (after - before > SYSCLOCK_ARM11 / 20) { next_frame = after; sec_start += after - before; }   /* paused */
@@ -437,11 +440,15 @@ void platform_first_binding(int pad, int i, char *out, size_t n) { (void)pad; sn
 int platform_poll_quit(void) { return g_quit; }
 void platform_state_sync(void) {
     gpu_thread_sync();
+    snd_thread_hold(true);
     snd_thread_sync();
     audio_pause();                          /* the wait for it is no gap in the sound */
 }
 
+void platform_state_done(void) { snd_thread_hold(false); }
+
 void platform_state_loaded(void) {
+    snd_thread_hold(false);
     snd_thread_loaded();
     gpu_thread_state(true);
 }

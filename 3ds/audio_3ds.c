@@ -47,13 +47,21 @@ void audio_stop(void) {
  * play a little slower then, instead of running dry over and over. */
 static float rate = 1.0f;
 static void follow_speed(int queued) {
-    float want = queued >= START - 1 ? 1.0f : 0.8f + 0.2f * (float)queued / (START - 1);
+    float want = queued >= START - 1 || opt_soundfill ? 1.0f : 0.8f + 0.2f * (float)queued / (START - 1);
     if (queued > BLOCKS - 6) want = 1.02f;
     rate += (want - rate) * 0.08f;
     ndspChnSetRate(0, 44100.0f * rate);
 }
 
 static bool busy(int i) { return wave[i].status == NDSP_WBUF_QUEUED || wave[i].status == NDSP_WBUF_PLAYING; }
+
+/* how much sound waits to be heard, in stereo frames (-1: no sound) */
+int audio_queued(void) {
+    if (!ok) return -1;
+    int n = 0;
+    for (int i = 0; i < BLOCKS; i++) n += busy(i);
+    return n * BLOCK + fill;
+}
 
 static void submit(void) {
     DSP_FlushDataCache(wave[cur].data_pcm16, BLOCK * 4);

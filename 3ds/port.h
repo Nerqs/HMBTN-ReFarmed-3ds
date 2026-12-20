@@ -7,7 +7,7 @@
 #include "ui_text.h"                               /* the bottom screen's text: 3ds/lang/<language>.txt */
 
 #define T(key) TX_##key                             /* a text of the bottom screen, as a string literal */
-#define PORT_VERSION "8.4"
+#define PORT_VERSION "8.5"
 
 #define DATA_DIR "sdmc:/3ds/hmbtn/"
 
@@ -47,7 +47,11 @@ extern const char *volatile pause_text;
 extern const char *volatile below_button;
 
 /* snd_thread.c: the sound unit on core 2 */
-extern int opt_sndthread;
+extern int opt_sndthread, opt_soundfill;
+extern volatile bool snd_quiet;                     /* the game is paused */
+extern u32 snd_filled;                              /* sound made by the sound unit alone, while the game ran late */
+void snd_thread_hold(bool on);
+int audio_queued(void);
 extern volatile u32 tick_snd;
 extern u32 snd_syncs;
 void snd_thread_start(void);

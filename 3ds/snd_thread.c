@@ -8,8 +8,11 @@
 #include "port.h"
 #include "spu.h"
 
-int opt_sndthread = 1;
+static const u32 *cd_data;
+
+int opt_sndthread = 1, opt_soundfill = 1;
 bool snd_hurried;
+volatile bool snd_quiet;                     /* the game is paused: no sound of its own */
 volatile u32 tick_snd;
 u32 snd_syncs;
 
@@ -34,8 +37,36 @@ static u16 env[4][24];                       /* the envelopes at the last marks 
 static volatile u32 mark_done;
 static u32 mark, key_on[24];                 /* the game's side; key_on: the mark after which */
 
+/* The game makes the sound of each frame as it runs: when it runs late (a heavy place, the SD card)
+ * the sound would run dry, and played slower it went out of tune.  Instead the sound unit goes on by
+ * itself for the time missing, with the notes that are playing: the tune stays right, a note is only
+ * held a little longer.  (The music's score is the game's own code: it can't go on without it.)  Not
+ * while the game is paused, hurried (it makes too much sound then) or being saved, and never for
+ * more than a moment in a row. */
+#define FILL_LOW (4 * 512)                   /* stereo frames queued (46 ms) under which it goes on */
+#define FILL_MOST 13230                      /* 0.3 s without the game */
+static LightLock fill_lock;
+static volatile bool fill_held;
+static u32 filled;                           /* since the game's last sound */
+u32 snd_filled;                              /* in all (the speed meter) */
+static void fill_gap(int16_t *out) {
+    if (!opt_soundfill || fill_held || snd_quiet || snd_hurried || filled >= FILL_MOST) return;
+    int q = audio_queued();
+    if (q < 0 || q >= FILL_LOW) return;
+    LightLock_Lock(&fill_lock);
+    if (!fill_held) {
+        int n = FILL_LOW - q;
+        if (n > CHUNK) n = CHUNK;
+        cd_data = NULL;
+        __real_spu_run(n, out);
+        audio_push(out, n, false);
+        filled += (u32)n;
+        snd_filled += (u32)n;
+    }
+    LightLock_Unlock(&fill_lock);
+}
+
 /* ------------------------------------------------------------------ worker */
-static const u32 *cd_data;
 int __wrap_cdrom_audio_sample(int16_t *l, int16_t *r) {
     if (!worker) return __real_cdrom_audio_sample(l, r);
     if (!cd_data) { *l = *r = 0; return 0; }
@@ -56,7 +87,11 @@ static void worker_main(void *arg) {
     (void)arg;
     for (;;) {
         u32 r = r_pos;
-        if (r == w_pos) { LightEvent_Wait(&wake); continue; }
+        if (r == w_pos) {
+            fill_gap(out);
+            if (r == w_pos) LightEvent_WaitTimeout(&wake, 2000000);       /* 2 ms */
+            continue;
+        }
         __dmb();
         u32 t = (u32)svcGetSystemTick(), c = ring[r & MASK], op = c >> 28, n = c & 0xFFFF;
         u32 len = 1;
@@ -73,6 +108,7 @@ static void worker_main(void *arg) {
             cd_data = cd ? data : NULL;
             __real_spu_run((int)n, out);
             audio_push(out, (int)n, c >> 17 & 1);
+            filled = 0;
             break;
         }
         case T_MARK:
@@ -196,6 +232,13 @@ void snd_thread_machine(MachineAdd add) {
 
 void snd_thread_loaded(void) { mark_done = mark; }
 
+/* a state is made or loaded: the sound unit stays as the game left it meanwhile */
+void snd_thread_hold(bool on) {
+    if (!worker) return;
+    fill_held = on;
+    if (on) { LightLock_Lock(&fill_lock); LightLock_Unlock(&fill_lock); }   /* (one going on ends first) */
+}
+
 void snd_thread_report(FILE *f) {
     fprintf(f, "sound thread: ring read %lu of %lu, at %08lX, marks %lu of %lu\n", (unsigned long)r_pos, (unsigned long)w_pos, (unsigned long)ring[r_pos & MASK],
             (unsigned long)mark_done, (unsigned long)mark);
@@ -205,6 +248,7 @@ void snd_thread_start(void) {
     if (!opt_sndthread) return;
     LightEvent_Init(&wake, RESET_ONESHOT);
     LightEvent_Init(&progress, RESET_ONESHOT);
+    LightLock_Init(&fill_lock);
     /* before the graphics (2F): a late picture is seen less than a gap is heard */
     worker = threadCreate(worker_main, NULL, 32 * 1024, 0x2E, 2, false);
     if (!worker) LOGW("sound stays on the main core");

@@ -28,6 +28,7 @@
 void marks_state_loaded(void);  /* marks.c */
 #ifdef __3DS__
 void platform_state_sync(void);     /* 3ds/platform_3ds.c */
+void platform_state_done(void);
 void gpu_thread_state(bool loaded);
 #endif
 #include <time.h>
@@ -122,6 +123,9 @@ static void snap(uint8_t *b) {
         if (part[i].p) memcpy(b + part[i].off, part[i].p, part[i].n);
         else gpu_save_state(b + part[i].off);
     }
+#ifdef __3DS__
+    platform_state_done();
+#endif
 }
 
 static void unsnap(const uint8_t *b) {
