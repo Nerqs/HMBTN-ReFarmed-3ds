@@ -143,7 +143,7 @@ static int notebook_until;
 static volatile enum { FM_OFF, FM_SELECT, FM_START, FM_LEAVE, FM_OPEN, FM_CLOSING } fmap;
 static int fmap_until;
 static bool fmap_back;                              /* closed with its Voltar: the pause, on the crops' page */
-static int fmap_pause;                              /* when: after a picture of the game, which gives this screen back */
+static int fmap_pause, pause_dark = 4;                              /* when: after a picture of the game, which gives this screen back */
 static struct { bool held; int x, y; } finger;      /* the touch of this frame, for moving the map */
 #define GAME_MODE 0x800A047Cu
 #define FMAP_STEP 0x8012DB58u
@@ -834,8 +834,8 @@ static uint16_t run_fmap(uint16_t pad) {
         else {
         fmap = FM_OFF;
         changed++;
-        gpu_thread_view(0, false, false);
-        if (fmap_back) fmap_pause = clock_now + 3;
+        if (fmap_back) fmap_pause = clock_now + 3;     /* (the top screen stays dark until the pause takes it) */
+        else gpu_thread_view(0, false, false);
         }
     }
     return pad;
@@ -876,11 +876,12 @@ uint16_t ui_buttons(uint16_t pad) {
     fresh &= (uint16_t)~swallow;
     if (notebook) return run_notebook(pad);
     if (fmap) return run_fmap(pad);
-    if (fmap_pause && clock_now >= fmap_pause) { fmap_pause = 0; pause_game(CROPS); LOGI("map closed: paused %d, page %d", (int)paused, page); }
+    if (fmap_pause && clock_now >= fmap_pause) { fmap_pause = 0; pause_dark = 16; pause_game(CROPS); if (!paused) { pause_dark = 4; gpu_thread_view(0, false, false); } LOGI("map closed: paused %d, page %d", (int)paused, page); }
     bool control = now.in_game && now.in_game + 4 >= clock_now;
     if (control && fresh & (PAD_START | PAD_SELECT)) pause_game(fresh & PAD_SELECT ? MAP : -1);
     if (paused) {
-        int dark = 4;
+        int dark = pause_dark;                      /* (from the map the screen is dark already) */
+        pause_dark = 4;
         while (paused) {
             if (!aptMainLoop()) port_close();
             if (dark <= 16) { gpu_thread_view(dark, false, false); dark += 4; }
