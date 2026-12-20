@@ -14,6 +14,7 @@ and co-op are left out there; the linker's `--wrap` puts the 3DS versions of som
 | `snd_thread.c`, `audio_3ds.c` | sound on the third core, and its output (needs `dspfirm.cdc`) |
 | `disc_ahead.c`, `disc_patch.c` | the disc image read ahead; a translation's sectors (`texto-<lang>.dat`) |
 | `ui.c`, `ui_draw.c`, `ui_art.c` | the bottom screen; its art is read from the player's disc image |
+| `lang/*.txt`, `lang/make_text.py` | the bottom screen's text, one file a language (build.py `--ui`, or `--lang`) |
 
 The New 3DS models are needed: the port uses their third core and the 804 MHz clock.
 
