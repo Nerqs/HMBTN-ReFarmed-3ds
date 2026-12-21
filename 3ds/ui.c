@@ -54,6 +54,7 @@ static Patch comfort[] = {
     P(better3d, better3d, 1, 0, 0),
     P(abswap, abswap, 1, 0, 0),
     P(textspeed, textspeed, 2, 0, 0),
+    P(soundboost, soundboost, 2, 0, 0),
     P(quickui, quickui, 1, 0, 0),
     P(autoslot, autoslot, 1, 0, 0),
     P(fastcard, fastcard, 1, 0, 0),
@@ -511,8 +512,10 @@ static int place_of(int area) {
 /* ------------------------------------------------------------------ touch and buttons */
 static bool in(int x, int y, int bx, int by, int w, int h) { return x >= bx && x < bx + w && y >= by && y < by + h; }
 
+static bool counted(const Patch *p) { return p->value == &g_cfg.textspeed || p->value == &g_cfg.soundboost; }    /* 1x .. 4x */
+
 static void set_patch(Patch *p) {
-    if (p->value == &g_cfg.textspeed) p->wanted = p->wanted >= 4 ? 1 : p->wanted + 1;
+    if (counted(p)) p->wanted = p->wanted >= 4 ? 1 : p->wanted + 1;
     else p->wanted = p->wanted ? 0 : p->on;
     if (p->restart) say(p->wanted ? T(applies_on_restart) : T(off_on_restart));
     else *p->value = p->wanted;
@@ -531,7 +534,7 @@ static void all_off(void) {
     for (int g = 0; g < 3; g++)
         for (int i = 0; i < groups[g].n; i++) {
             Patch *p = &groups[g].p[i];
-            if (p->value != &g_cfg.textspeed) { if (p->wanted) set_patch(p); }
+            if (!counted(p)) { if (p->wanted) set_patch(p); }
             else if (p->wanted != 1) { p->wanted = 4; set_patch(p); }
         }
     say(T(all_patches_off));
@@ -541,6 +544,15 @@ static u32 beast;                                   /* the animals' page: the on
 static int animals(u32 rec[32]);
 static void open_page(int p) { page = p; beast = 0; for_x = false; shown_thing.id = 0; place_sel = person = -1; changed++; }
 static void open_person(int i) { person = i < 0 ? -1 : i % BORN; liked_sel = 0; lists[LIKES].scroll = 0; changed++; }
+static struct { int when, person, event; } farm_next[80];  /* the farm page's days ahead, as drawn */
+static void farm_day_person(int i) {             /* a birthday there: that person's window on the people's page */
+    if (i < 0 || i >= lists[FARM].n || farm_next[i].person < 0) return;
+    int who = farm_next[i].person % BORN;
+    open_page(PEOPLE);
+    lists[PEOPLE].sel = who;
+    lists[PEOPLE].scroll = who * 42;              /* (one row each: kept in the list when drawn) */
+    open_person(who);
+}
 static void resume(void);
 static void pause_game(int at);
 static void open_notebook(void);
@@ -560,6 +572,7 @@ static void open_fmap(void);
 #define Y_LIKES (H_HEAD + 50)           /* a person's window: the list, the way back */
 #define X_BACK 246
 #define Y_BOOK 166                      /* the farm page's button */
+#define X_NOTEBOOK 272                  /* ... beside what is in store */
 
 static void scroll_to(int p, int s) {
     int most = lists[p].n * lists[p].row - lists[p].h;
@@ -604,7 +617,11 @@ static void tap(int x, int y) {                     /* let go without having dra
         int n = animals(rec), i = (y - lists[ANIMALS].top + lists[ANIMALS].scroll) / lists[ANIMALS].row;
         if (i < n) { lists[ANIMALS].sel = i; beast = rec[i]; changed++; }
     }
-    else if (page == FARM && in(x, y, 222, Y_BOOK, 88, 34)) open_notebook();
+    else if (page == FARM && in(x, y, X_NOTEBOOK, Y_BOOK, 320 - X_NOTEBOOK, 34)) open_notebook();
+    else if (page == FARM && lists[FARM].row && in(x, y, 138, lists[FARM].top, 180, lists[FARM].h)) {
+        int i = (y - lists[FARM].top + lists[FARM].scroll) / lists[FARM].row;
+        if (i < lists[FARM].n) { lists[FARM].sel = i; changed++; farm_day_person(i); }
+    }
     else if (page == CROPS && (in(x, y, 104, H_HEAD + 3, 86, 20) || in(x, y, 6, H_HEAD + 21, 182, 102))) open_fmap();
     else if (page == SETTINGS && y < Y_SETS) set_group(x / 64);
     else if (page == SETTINGS && group == SYSTEM) { if (in(x, y, 8, 166, 304, 36)) all_off(); }
@@ -655,6 +672,19 @@ static void touch(bool held, int x, int y) {
         if (moved) scroll_to(l, scroll0 + y0 - y);
     } else if (!held && was && !moved) tap(lx, ly);
     was = held;
+}
+
+/* the right stick (New 3DS) scrolls the list on the bottom screen a row at a time, faster the further it
+ * is pushed: about 2 rows a second just past the middle, 7 at the edge */
+static void stick_scroll(void) {
+    static int pushed;
+    circlePosition s;
+    hidCstickRead(&s);
+    int p = list_now(), d = -s.dy;                  /* down: further down the list */
+    if (asking || !lists[p].n || !lists[p].row || abs(d) < 24) { pushed = 0; return; }
+    pushed += d;
+    for (; pushed >= 1200; pushed -= 1200) scroll_to(p, lists[p].scroll + lists[p].row);
+    for (; pushed <= -1200; pushed += 1200) scroll_to(p, lists[p].scroll - lists[p].row);
 }
 
 static void step_list(int d) {
@@ -727,6 +757,7 @@ static void pressed(u32 k) {                        /* only while paused */
         else if (!beast && dy) step_list(dy);
     } else if (page == FARM) {
         if (k & KEY_A) open_notebook();
+        if (k & KEY_Y) farm_day_person(lists[FARM].sel);
         if (dy) step_list(dy);
     } else if (page == CROPS) {
         if (k & (KEY_A | KEY_Y)) open_fmap();
@@ -995,6 +1026,7 @@ uint16_t ui_buttons(uint16_t pad) {
             hidTouchRead(&t);
             if (k) pressed(k);
             if (paused) touch((hidKeysHeld() & KEY_TOUCH) != 0, t.px, t.py);
+            if (paused) stick_scroll();
             ui_tick();
         }
         if (!notebook && !fmap && !state_waiting) gpu_thread_view(0, false, false);
@@ -1254,7 +1286,7 @@ void ui_frame(int frame, bool held, int x, int y) {
     if (job.step && frame > job.until) { plan.on = false; give_up(job.step == STOW ? T(cant_store_now) : T(swap_failed)); }
     ui_tick();
     finger.held = held; finger.x = x; finger.y = y;
-    if (!notebook && !fmap) touch(held, x, y);
+    if (!notebook && !fmap) { touch(held, x, y); stick_scroll(); }
 }
 
 bool ui_played(void) { return now.in_game != 0; }
@@ -2146,7 +2178,8 @@ static void page_farm(void) {
     snprintf(t, sizeof t, "%lu G", (unsigned long)MEM_R32(MONEY));
     art_text(42, H_HEAD + 108, 1, LEFT, INK, 0, t);
     art_text(144, H_HEAD + 5, 1, LEFT, INK, 170, T(next_days));
-    static struct { int when, person, event; } next[BORN + COUNT(events)];
+    _Static_assert(BORN + COUNT(events) <= COUNT(farm_next), "farm_next");
+    __typeof__(farm_next[0]) *next = farm_next;
     int n = 0;
     for (int i = 0; i < BORN + COUNT(events); i++) {               /* in order, over the year ahead */
         int e = i - BORN, s, d;
@@ -2191,19 +2224,19 @@ static void page_farm(void) {
     draw_window(138, H_HEAD + 1, 180, 18);          /* (over a row scrolled half out) */
     art_text(144, H_HEAD + 5, 1, LEFT, INK, 170, T(next_days));
     art_ground(138, Y_BOOK - 3, 182, Y_TABS - Y_BOOK + 3);
-    draw_window(10, Y_BOOK, 208, 34);               /* what is in store: the game's own counts */
+    draw_window(10, Y_BOOK, X_NOTEBOOK - 14, 34);   /* what is in store: the game's own counts */
     static const struct { u8 at, u, v, dx, dy; } store[4] = {   /* lumber, fodder, chicken feed, fish food */
         { 0, 24, 47, 0, 0 }, { 2, 168, 109, 0, 0 }, { 8, 48, 47, 0, 0 }, { 6, 72, 0, 0, 0 } };
-    for (int i = 0; i < 4; i++) {
-        int x = 14 + i * 51, n = s16_at(MATERIALS + store[i].at);
-        MENU_ICON(x + store[i].dx, Y_BOOK + 5 + store[i].dy, store[i].u, store[i].v);
+    for (int i = 0; i < 5; i++) {                  /* ... and the fish in the pond (MATERIALS + 4, 8010C330) */
+        int x = 14 + i * 51, n = s16_at(MATERIALS + (i < 4 ? store[i].at : 4));
+        if (i < 4) MENU_ICON(x + store[i].dx, Y_BOOK + 5 + store[i].dy, store[i].u, store[i].v);
+        else MENU_ICON(x, Y_BOOK + 9, 168, 133);   /* the menu's fish (24 x 17; an item's picture is only there while carried) */
         snprintf(t, sizeof t, "%d", n < 0 ? 0 : n);
         art_text(x + 26, Y_BOOK + 12, 1, LEFT, n ? INK : SOFT, 24, t);
     }
-    draw_window(222, Y_BOOK, 88, 34);
-    MENU_ICON(228, Y_BOOK + 5, 96, 0);
-    art_text(282, Y_BOOK + 12, 1, CENTER, INK, 54, T(notebook));
-    cursor(220, Y_BOOK - 2, 92, 38);
+    draw_window(X_NOTEBOOK, Y_BOOK, 320 - 4 - X_NOTEBOOK, 34);
+    MENU_ICON(X_NOTEBOOK + 10, Y_BOOK + 5, 96, 0);
+    cursor(X_NOTEBOOK - 2, Y_BOOK - 2, 320 - X_NOTEBOOK, 38);
 }
 
 static void draw_switch(int x, int y, bool on, bool later) {
@@ -2241,7 +2274,7 @@ static void page_settings(void) {
             if (y >= LIST_END(SETTINGS)) break;
             art_text(10, y + 5, 1, LEFT, INK, 250, p->name);
             art_text(10, y + 20, 1, LEFT, SOFT, 254, p->text);
-            if (p->value == &g_cfg.textspeed) {
+            if (counted(p)) {
                 char t[8];
                 snprintf(t, sizeof t, "%dx", p->wanted);
                 draw_box(266, y + 8, 40, 20, 9, p->wanted > 1 ? GREEN : RGB(176, 150, 112));
@@ -2405,7 +2438,7 @@ void ui_start(void) {
         for (int i = 0; i < groups[g].n; i++) {
             Patch *p = &groups[g].p[i];
             int v = *p->value;
-            p->wanted = p->stored = p->value == &g_cfg.textspeed && v < 1 ? 1 : v;
+            p->wanted = p->stored = counted(p) && v < 1 ? 1 : v;
             if (port_defaults_new) p->stored = -1;  /* (what was switched on once must outlive the next start) */
         }
     store = port_defaults_new;

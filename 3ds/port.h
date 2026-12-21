@@ -7,7 +7,7 @@
 #include "ui_text.h"                               /* the bottom screen's text: 3ds/lang/<language>.txt */
 
 #define T(key) TX_##key                             /* a text of the bottom screen, as a string literal */
-#define PORT_VERSION "8.6"
+#define PORT_VERSION "8.7"
 
 #define DATA_DIR "sdmc:/3ds/hmbtn/"
 
@@ -77,6 +77,6 @@ void audio_start(void);
 void audio_stop(void);
 void audio_pause(void);                            /* the silence that just was is no gap */
 uint32_t hash_words(const void *p, size_t bytes);
-#define DEFAULTS 7                  /* raised when an option becomes the default */
+#define DEFAULTS 8                  /* raised when an option becomes the default */
 extern bool port_defaults_new;      /* hmbtn.ini is older: what port_loaded() switched on is to be written */
 

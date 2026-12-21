@@ -324,6 +324,7 @@ typedef struct {
     int  better3d;              /* 3DS: precise corners, perspective, depth test, 24-bit colour (3ds/gpu_pica.c) */
     int  abswap;                /* 3DS: A does what Cross does and B what Circle does, not by position */
     int  giftback;              /* a gift worth no friendship is not taken (giftback.c) */
+    int  soundboost;            /* 3DS: the sound louder, 1 = as the game makes it, up to 4 times (3ds/audio_3ds.c) */
     int  easyfish;              /* fishing: a longer moment to reel in a bite, shorter waits (fixes.c) */
     int  minedig;               /* the mine's edges and the squares around the way down can give ore (fixes.c) */
     int  tvmark;                /* a TV over the TV on Saturdays until TV Shopping is watched (marks.c) */

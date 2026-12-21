@@ -43,8 +43,9 @@ tabs at the bottom, or press START to pause and flip through them with L and R.
   each crop. *See map* opens the game's own farm map on the bottom screen, and *Back* returns to the pause.
 - **Villagers.** Hearts, birthday, where they are, and whether you talked and gave a gift today. Tap one
   to see the tastes you found: each gift shows what they think of it.
-- **Farm.** Power Berries, stamina and fatigue, money, lumber and the other stocks, and the coming days:
-  festivals and birthdays. *Notebook* opens the game's original menu.
+- **Farm.** Power Berries, stamina and fatigue, money, lumber and the other stocks, the fish in the pond,
+  and the coming days: festivals and birthdays. Tap a birthday to open that villager. *Notebook* opens the
+  game's original menu.
 - **Options**, behind the gear, also on the title screen (below).
 - **Save states**: four slots in Options > States. A second tap confirms, so nothing is lost by
   accident. Memory card saves stay as they are.
@@ -61,13 +62,14 @@ save ask first and keep a copy of your memory card. Most of them come from
 [HMBTN-ReFarmed](https://github.com/d4rksp4rt4n/HMBTN-ReFarmed).
 
 <details>
-<summary><b>Comfort</b>: 23 options</summary>
+<summary><b>Comfort</b>: 24 options</summary>
 
 | Option | What it does |
 |---|---|
 | Better 3D | Steady scenery, no wobble, smoother colours |
 | Swap A and B | A confirms and B cancels, in text too |
 | Text speed | 1x is the original. Tap to go up to 4x |
+| Sound volume | 1x is the original, up to 4x. Starts at 2x |
 | Quick windows | Instant menus and faster doors |
 | Save without asking | Always uses memory card 1 |
 | Fast memory card | Less waiting when saving and loading |
@@ -229,6 +231,7 @@ The icon (the cow) and the banner are taken from your disc when you build; they 
 | L, R / ZL, ZR | L1, R1 / L2, R2 |
 | START | pause, with the pages on the bottom screen |
 | SELECT | pause straight onto the map |
+| Right stick (C-Stick) | scroll the list on the bottom screen |
 
 In the pause, L and R change pages; on the rucksack page Y and X choose each button's tool.
 

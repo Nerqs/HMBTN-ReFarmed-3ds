@@ -77,6 +77,18 @@ void audio_pause(void) { rested = true; }
 #define FADE 2048                                   /* samples: 46 ms out, a quarter of it in */
 static int level = FADE;
 
+/* Louder (soundboost): the game mixes well below the top, quiet on the console's speakers. Each sample is
+ * multiplied, and what would pass KNEE is bent towards the top instead of cut off (no crackle). */
+#define KNEE 20000
+static inline int16_t louder(int v, int boost) {
+    v *= boost;
+    int a = v < 0 ? -v : v;
+    if (a <= KNEE) return (int16_t)v;
+    a -= KNEE;
+    a = KNEE + a * (32767 - KNEE) / (a + 32767 - KNEE);
+    return (int16_t)(v < 0 ? -a : a);
+}
+
 void audio_push(const int16_t *stereo, int frames, bool hurried) {
     if (opt_hash) {                                 /* testing: a checksum for each second of sound */
         static FILE *f;
@@ -93,12 +105,14 @@ void audio_push(const int16_t *stereo, int frames, bool hurried) {
         if (busy(cur)) return;                      /* ahead of the sound hardware: drop */
         int n = BLOCK - fill < frames ? BLOCK - fill : frames;
         int16_t *to = wave[cur].data_pcm16 + fill * 2;
-        if (!hurried && level == FADE) memcpy(to, stereo, (size_t)n * 4);
+        int boost = g_cfg.soundboost < 1 ? 1 : g_cfg.soundboost > 4 ? 4 : g_cfg.soundboost;
+        if (!hurried && level == FADE && boost == 1) memcpy(to, stereo, (size_t)n * 4);
+        else if (!hurried && level == FADE) for (int i = 0; i < n * 2; i++) to[i] = louder(stereo[i], boost);
         else for (int i = 0; i < n; i++) {
             if (hurried) { if (level) level--; }
             else if ((level += 4) > FADE) level = FADE;
-            to[i * 2] = (int16_t)(stereo[i * 2] * level / FADE);
-            to[i * 2 + 1] = (int16_t)(stereo[i * 2 + 1] * level / FADE);
+            to[i * 2] = louder(stereo[i * 2] * level / FADE, boost);
+            to[i * 2 + 1] = louder(stereo[i * 2 + 1] * level / FADE, boost);
         }
         fill += n;
         stereo += n * 2;

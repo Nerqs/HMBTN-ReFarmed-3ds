@@ -44,8 +44,9 @@ aperte START para pausar e passar por elas com L e R.
   volta para a pausa.
 - **Moradores.** Corações, aniversário, onde estão, e se você já conversou e deu presente hoje. Toque em
   um para ver os gostos descobertos: cada presente mostra o que ele acha.
-- **Fazenda.** Frutas secretas, energia e cansaço, dinheiro, madeira e os outros estoques, e os próximos
-  dias: festivais e aniversários. *Caderno* abre o menu original do jogo.
+- **Fazenda.** Frutas secretas, energia e cansaço, dinheiro, madeira e os outros estoques, os peixes do
+  lago, e os próximos dias: festivais e aniversários. Toque num aniversário para abrir o morador.
+  *Caderno* abre o menu original do jogo.
 - **Opções**, na engrenagem, também na tela inicial (abaixo).
 - **Save states:** quatro lugares em Opções > Estados. Um segundo toque confirma, para nada se perder
   sem querer. Os saves do cartão de memória continuam como sempre.
@@ -62,13 +63,14 @@ save avisam antes e guardam uma cópia do cartão de memória. A maioria vem do
 [HMBTN-ReFarmed](https://github.com/d4rksp4rt4n/HMBTN-ReFarmed).
 
 <details>
-<summary><b>Conforto</b>: 23 opções</summary>
+<summary><b>Conforto</b>: 24 opções</summary>
 
 | Opção | O que faz |
 |---|---|
 | 3D melhorado | Cenário firme, sem tremer, e cores mais suaves |
 | Trocar A e B | A confirma e B cancela, também nos textos |
 | Velocidade do texto | 1x é o original. Toque para mudar, até 4x |
+| Volume do som | 1x é o original, até 4x. Começa em 2x |
 | Janelas rápidas | Menus na hora e portas mais rápidas |
 | Salvar sem perguntar | Usa direto o cartão de memória 1 |
 | Cartão rápido | Menos espera ao salvar e carregar |
@@ -235,6 +237,7 @@ O ícone (a vaquinha) e o banner são tirados do seu disco na hora da montagem; 
 | L, R / ZL, ZR | L1, R1 / L2, R2 |
 | START | pausar, com as páginas na tela de baixo |
 | SELECT | pausar já no mapa |
+| Analógico direito (C-Stick) | rolar a lista da tela de baixo |
 
 Na pausa, L e R trocam de página, e na página da mochila Y e X escolhem a ferramenta de cada botão.
 

@@ -415,6 +415,7 @@ void port_defaults(void) {
     g_cfg.fast_cd = 8;
     g_cfg.emptybag = g_cfg.doorreach = g_cfg.eggreach = g_cfg.giftback = 1;
     g_cfg.textspeed = 2;
+    g_cfg.soundboost = 2;
     g_cfg.overclock = 100;
     g_cfg.dualshock = 0;
     g_cfg.draw_threads = 0;
@@ -429,6 +430,7 @@ void port_loaded(void) {
     port_defaults();
     keep.better3d = g_cfg.better3d;
     if (defaults_done < 6) keep.giftback = g_cfg.giftback;
+    if (defaults_done < 8 && keep.soundboost < 1) keep.soundboost = g_cfg.soundboost;
     if (defaults_done >= 5) { g_cfg = keep; port_defaults_new = true; return; }     /* (had all the others) */
     keep.fastcard = g_cfg.fastcard; keep.fastload = g_cfg.fastload; keep.quickui = g_cfg.quickui;
     keep.skipscenes = g_cfg.skipscenes; keep.emptybag = g_cfg.emptybag; keep.doorreach = g_cfg.doorreach;
