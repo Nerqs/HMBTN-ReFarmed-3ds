@@ -1612,3 +1612,50 @@ int pile_amount_number(CPU *c) {
     }
     return 0;
 }
+
+/* Easier fishing (easyfish). The rod's state machine (8011FFA8, the state at +60 of the farmer):
+ * 0 the line is out, the button held; every so many ticks (the countdown at 8012DB4C) a roll of
+ * 100 under 20 (40 with the better rod) makes a fish bite, state 1, and the farmer has as many
+ * ticks as 8012DB48 holds to let go of the button (state 3: the catch, 80120414) before it gets
+ * away. 80120358 sets both: the moment rand(25) + 5 (rand(10) + 5 at one kind of water), so 5 to
+ * 29 ticks, and the countdown from a table by the time of day (15 to 210, 801285F4). With the mod
+ * the moment is at least FISH_WINDOW and the countdown half as long. What bites is the game's own. */
+#define FISH_WINDOW 45
+void fish_window(CPU *c) {                           /* after the moment is stored (801203D4, s1 + 0) */
+    if (!g_cfg.easyfish) return;
+    if ((int32_t)MEM_R32(c->r[17]) < FISH_WINDOW) MEM_W32(c->r[17], FISH_WINDOW);
+}
+uint32_t fish_wait(uint32_t wait) {                  /* the countdown just loaded (801203E0, v0) */
+    if (!g_cfg.easyfish) return wait;
+    int w = (int16_t)wait;
+    return (uint32_t)(w > 1 ? (w + 1) / 2 : w);
+}
+
+/* The mine's floors (minedig). Each floor is 10 x 10 squares; a dig (80113310) at a square not dug
+ * yet (8012D110: +0 the floor, +22 the squares, floor * 100 + x * 10 + y: 0 not dug, 1 dug, 2 the
+ * way down) never gives anything on the edge (x or y 0 or 9), nor, below the first floor, within
+ * 2 squares of where the farmer came down (+4 / +6, where the way down of the floor above was):
+ * those are marked dug and the function returns before its rolls. That is 36 + up to 25 of the
+ * 100 squares. Elsewhere a roll of 100 under the floor's count (+2, 1 more each dig, 2 more each
+ * find) opens the way down, else the floor's table gives junk ore, copper ... or nothing.
+ * With the mod those squares get the same item roll as the others, but never the way down, so
+ * the ladder stays where the game puts it. The hook (after 801133CC: t0 = x, a1 = y) hands the
+ * game's two tests a square inside the floor and away from the way in; the item path reads the
+ * real square again from the stack. */
+#define MINE 0x8012D110u
+static int mine_moved;
+void mine_dig_spot(CPU *c) {
+    mine_moved = 0;
+    if (!g_cfg.minedig) return;
+    int x = (int16_t)c->r[8], y = (int16_t)c->r[5], floor = (int16_t)MEM_R16(MINE);
+    int cx = (int16_t)MEM_R16(MINE + 4), cy = (int16_t)MEM_R16(MINE + 6);
+    int edge = x <= 0 || y <= 0 || x >= 9 || y >= 9;
+    int near = floor > 0 && x >= cx - 2 && x <= cx + 2 && y >= cy - 2 && y <= cy + 2;
+    if (!edge && !near) return;
+    mine_moved = 1;
+    c->r[8] = cx <= 4 ? 8 : 1;                       /* 4 or more columns from the way in */
+    if (y <= 0 || y >= 9) c->r[5] = 1;
+}
+uint32_t mine_ladder_roll(uint32_t below) {          /* the way-down roll's answer (8011353C, v0) */
+    return mine_moved ? 0 : below;
+}

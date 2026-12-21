@@ -717,6 +717,12 @@ MODULE_SITE_HOOKS['GF_FARM'].update({
 # its villager likes the item in hand (800E8C14, stored by 800E8CE4), and a Harvest Sprite the same
 # (8010DE68, v1 at 8010DF10: s0 one was given today, s1 the sprite, s4 the item)
 MODULE_SITE_HOOKS['GF_FARM'].update({0x800E8CE4: 'gift_liked();', 0x8010DF10: 'R[3] = gift_sprite(R[3], R[16] != 0, R[17], (int16_t)R[20]);'})
+# Easier fishing (easyfish, runtime/fixes.c): 80120358 stores the moment to reel in a bite (801203D4)
+# and loads the countdown to the next roll (801203E0, v0)
+MODULE_SITE_HOOKS['GF_FARM'].update({0x801203D4: 'fish_window(c);', 0x801203E0: 'R[2] = fish_wait(R[2]);'})
+# The whole mine floor digs (minedig, runtime/fixes.c): a dig (80113310) with t0 = x and a1 = y
+# (801133CC), and its roll for the way down (v0 at 8011353C)
+MODULE_SITE_HOOKS['GF_FARM'].update({0x801133CC: 'mine_dig_spot(c);', 0x8011353C: 'R[2] = mine_ladder_roll(R[2]);'})
 # Birthdays on the calendar (birthdays, runtime/friends.c): the hearts after the calendar's cursor
 # is drawn (800FA4F4 called from 800FA1B0), the names when its day's events are shown (8002261C
 # called from 800FA4C0) and once that text is loaded (80022A94, below)

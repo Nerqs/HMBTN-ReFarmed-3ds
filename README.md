@@ -92,7 +92,7 @@ save ask first and keep a copy of your memory card. Most of them come from
 </details>
 
 <details>
-<summary><b>Game</b>: 15 options</summary>
+<summary><b>Game</b>: 17 options</summary>
 
 | Option | What it does |
 |---|---|
@@ -111,6 +111,8 @@ save ask first and keep a copy of your memory card. Most of them come from
 | Choose what's built | You pick the order with the carpenter |
 | Hire the Sprites | Paid, for a week or 30 days |
 | Clothes shop | Anna sells overalls in 10 colours |
+| Easier fishing | More time to reel in, shorter waits. Off by default |
+| Whole mine floor | Edges and around the ladder give ore too. Off by default |
 
 </details>
 

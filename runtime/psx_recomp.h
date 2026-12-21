@@ -383,6 +383,10 @@ void build_card_save(void);
 void build_card_load(void);      /* fixes.c: the greenhouse stands through the storms */
 uint32_t bulk_feed_most(CPU *c, uint32_t most);   /* ... and fodder / chicken feed up to 999 */
 uint32_t egg_reach(uint32_t half, uint32_t item);       /* eggs picked up from wider (eggreach) */
+void fish_window(CPU *c);                               /* easier fishing (easyfish) */
+uint32_t fish_wait(uint32_t wait);
+void mine_dig_spot(CPU *c);                             /* the whole mine floor digs (minedig) */
+uint32_t mine_ladder_roll(uint32_t below);
 uint32_t bag_stack_full(CPU *c, uint32_t last);        /* piles in the rucksack (bagstack) */
 uint32_t bag_stack_put(CPU *c, uint32_t places);
 void bag_stack_take(CPU *c);

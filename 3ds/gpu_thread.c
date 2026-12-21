@@ -188,6 +188,8 @@ static uint32_t w_pos, w_hdr;                         /* producer only */
 static bool w_open;
 static uint32_t frames_sent, frames_done;
 static LightEvent wake, progress;
+volatile u32 gpu_loops, gpu_rewoken;      /* (the freeze report) */
+volatile u32 gpu_late;                    /* work found by the drawing thread's own 2 ms look, its wake-up lost */
 static Thread worker;
 
 static inline uint32_t load(const uint32_t *p) { uint32_t v = *(const volatile uint32_t *)p; __dmb(); return v; }
@@ -200,8 +202,12 @@ static void worker_main(void *arg) {
     hw = gpu_pica_start();
     LightEvent_Signal(&progress);
     for (;;) {
+        gpu_loops++;
         gpu_stage = "idle";
-        while (pos == load(&w_pub)) LightEvent_Wait(&wake);
+        /* never asleep for good: on the console (20/12) a wake-up was lost about every 5 minutes,
+         * the game then stood 100 ms until wait_progress woke it again; now it looks every 2 ms */
+        while (pos == load(&w_pub))
+            if (LightEvent_WaitTimeout(&wake, 2000000) && pos != load(&w_pub)) gpu_late++;
         gpu_stage = "commands";
         uint32_t hdr = ring[pos & MASK], n = hdr & 0xFFFFFF;
         pos++;
@@ -249,7 +255,21 @@ static void publish(void) {
     LightEvent_Signal(&wake);
 }
 
-static inline void wait_progress(void) { LightEvent_WaitTimeout(&progress, 1000000); }
+/* The game waits for the drawing thread.  Seen once on the console (20/12, the mine): the thread idle
+ * with commands published and the game waiting for ever.  After 100 ms without progress it is woken
+ * again; the freeze report counts how often that was needed. */
+static void wait_progress(void) {
+    static int idle;
+    static u32 late_seen;
+    if (gpu_late != late_seen) { late_seen = gpu_late; LOGW("drawing thread found its work by itself (%lu)", (unsigned long)late_seen); }
+    if (!LightEvent_WaitTimeout(&progress, 1000000)) { idle = 0; return; }
+    if (++idle >= 100 && load(&r_pos) != load(&w_pub)) {
+        idle = 0;
+        gpu_rewoken++;
+        LOGW("drawing thread woken again (%lu): read %lu of %lu, %s", (unsigned long)gpu_rewoken, (unsigned long)load(&r_pos), (unsigned long)load(&w_pub), gpu_stage);
+        LightEvent_Signal(&wake);
+    }
+}
 
 static inline void reserve(uint32_t n) {
     while (UNLIKELY(w_pos + n - load(&r_pos) > RING)) {
@@ -290,6 +310,7 @@ void gpu_thread_report(FILE *f) {
     uint32_t r = load(&r_pos);
     fprintf(f, "drawing thread: %s; ring read %lu of %lu (written %lu), frames %lu of %lu, at %08lX\n", gpu_stage, (unsigned long)r, (unsigned long)w_pub, (unsigned long)w_pos,
             (unsigned long)frames_done, (unsigned long)frames_sent, (unsigned long)ring[r & MASK]);
+    fprintf(f, "drawing thread woken again %lu times, found its work by itself %lu\n", (unsigned long)gpu_rewoken, (unsigned long)gpu_late);
     fflush(f);
     gpu_pica_report(f);
 }

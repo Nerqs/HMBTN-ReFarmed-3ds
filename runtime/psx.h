@@ -324,6 +324,8 @@ typedef struct {
     int  better3d;              /* 3DS: precise corners, perspective, depth test, 24-bit colour (3ds/gpu_pica.c) */
     int  abswap;                /* 3DS: A does what Cross does and B what Circle does, not by position */
     int  giftback;              /* a gift worth no friendship is not taken (giftback.c) */
+    int  easyfish;              /* fishing: a longer moment to reel in a bite, shorter waits (fixes.c) */
+    int  minedig;               /* the mine's edges and the squares around the way down can give ore (fixes.c) */
     int  tvmark;                /* a TV over the TV on Saturdays until TV Shopping is watched (marks.c) */
     int  mailmark;              /* an envelope over the mailbox while a letter waits (marks.c) */
     int  randomnames;           /* Select on the naming screen fills in a random name (names.c) */

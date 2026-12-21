@@ -7,7 +7,7 @@
 #include "ui_text.h"                               /* the bottom screen's text: 3ds/lang/<language>.txt */
 
 #define T(key) TX_##key                             /* a text of the bottom screen, as a string literal */
-#define PORT_VERSION "8.5"
+#define PORT_VERSION "8.6"
 
 #define DATA_DIR "sdmc:/3ds/hmbtn/"
 

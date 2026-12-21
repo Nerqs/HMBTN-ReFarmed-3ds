@@ -93,7 +93,7 @@ save avisam antes e guardam uma cópia do cartão de memória. A maioria vem do
 </details>
 
 <details>
-<summary><b>Jogo</b>: 15 opções</summary>
+<summary><b>Jogo</b>: 17 opções</summary>
 
 | Opção | O que faz |
 |---|---|
@@ -112,6 +112,8 @@ save avisam antes e guardam uma cópia do cartão de memória. A maioria vem do
 | Escolher a construção | Você decide a ordem com o carpinteiro |
 | Contratar duendes | Pagos, por uma semana ou 30 dias |
 | Loja de roupas | A Anna vende macacões de 10 cores |
+| Pesca mais fácil | Mais tempo para puxar e menos espera. Vem desligada |
+| Mina inteira | Beiradas e perto da escada também dão minério. Vem desligada |
 
 </details>
 

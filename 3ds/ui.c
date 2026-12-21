@@ -91,6 +91,8 @@ static Patch rules[] = {
     P(buildorder, buildorder, 1, 1, 1),
     P(spritehire, spritehire, 1, 1, 1),
     P(outfitshop, outfitshop, 1, 1, 1),
+    P(easyfish, easyfish, 1, 0, 0),
+    P(minedig, minedig, 1, 0, 0),
 };
 static Patch cheats[] = {
     P(cheat_stamina, cheat_stamina, 1, 0, 0),
