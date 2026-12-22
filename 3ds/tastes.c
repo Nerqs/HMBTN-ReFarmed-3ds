@@ -6,7 +6,11 @@
  *
  * What has been found out is not in the game's save, which is only read here: it goes to gostos.dat, next
  * to the cards, one record a diary.  A diary is told by a sum of its blocks on the card, so that the
- * record is always that of the moment it was saved; what is found out and not saved is gone with the day. */
+ * record is always that of the moment it was saved; what is found out and not saved is gone with the day.
+ *
+ * A save state has the list too, and the diary it goes with, after its parts (runtime/savestate.c).  One made
+ * by an earlier version hasn't: its diary is told by the farmer's and the farm's names.  A list whose diary is
+ * not certain is never written over what is known: the two are put together. */
 #include "ui.h"
 #include "psx_recomp.h"
 #include <sys/stat.h>
@@ -25,6 +29,7 @@ typedef struct { u32 key, names, seq, found[TASTE_PEOPLE][TASTE_ITEMS / 32]; } R
 static struct { u32 magic, seq; Record r[RECORDS]; } file, out;
 static u32 found[TASTE_PEOPLE][TASTE_ITEMS / 32];      /* of the game going on */
 static volatile bool dirty, ready;
+static volatile bool bak, broken;           /* the next writing keeps the file there is: as .bak, as .bad */
 static volatile int news;                   /* person << 8 | what they think, + 1 << 16 */
 
 int taste_kind(int item) {
@@ -117,6 +122,56 @@ static Record *record_of(u32 key) {
 static u32 loaded;                          /* the diary chosen to go on with */
 static int loaded_at, saving = -1, saving_at;
 static u32 before, last;                    /* the diary being written: as it was, as it was a moment ago */
+static bool fresh = true;                   /* the title was there: no game goes on yet */
+static u32 base, base_names;                /* the game going on: its record's key (0: not saved yet), its names */
+static bool unsure;                         /* it is from a state, and there is more than one diary it may be of */
+static bool bak_due = true;                 /* once a sitting: .bak is the file as it was before */
+
+static void join(const Record *r) {
+    for (int i = 0; i < TASTE_PEOPLE; i++)
+        for (int j = 0; j < TASTE_ITEMS / 32; j++) found[i][j] |= r->found[i][j];
+}
+
+/* ------------------------------------------------------------------ in a save state */
+typedef struct { u32 magic, key, names, unsure, found[TASTE_PEOPLE][TASTE_ITEMS / 32]; } Kept;
+#define KEPT 0x31545347u                    /* "GST1" */
+static Kept made, got;                      /* of the state being written, of the one read */
+static bool from_state;                     /* one was put back: to be looked at in the next frame */
+
+void tastes_state_made(void) {
+    memset(&made, 0, sizeof made);
+    if (!ready || fresh || from_state || base_names != names_key()) return;     /* (no game: nothing is told) */
+    made = (Kept){ .magic = KEPT, .key = base, .names = base_names, .unsure = unsure };
+    memcpy(made.found, found, sizeof found);
+}
+int tastes_state_write(FILE *f) { return sd_state_piece(f, &made, sizeof made); }
+void tastes_state_read(FILE *f) { if (!f || fread(&got, sizeof got, 1, f) != 1 || got.magic != KEPT) got.magic = 0; }
+void tastes_state_loaded(void) { from_state = true; }
+
+/* the game goes on from a state: the list it came with, and what its diary's record has */
+static void go_on(void) {
+    u32 names = names_key();
+    bool told = got.magic == KEPT && got.names == names, here = !fresh && base_names == names;
+    Record *own = told ? record_of(got.key) : here ? record_of(base) : NULL, *late = NULL;
+    int n = 0;
+    if (own && own->names != names) own = NULL;
+    for (int i = 0; i < RECORDS; i++) {
+        Record *o = &file.r[i];
+        if (!o->key || o->names != names) continue;
+        n++;
+        if (!late || o->seq > late->seq) late = o;
+    }
+    unsure = told ? got.unsure || (!own && (n > 1 || (n && !got.key))) : here ? n > !!own : n > 1;
+    if (!own && (told ? n == 1 && got.key : !here)) own = late;     /* (told: its diary was written since) */
+    bool same = here && (told ? own && own->key == base : true);    /* what was just found out stays known */
+    u32 key = own ? own->key : told ? got.key : here ? base : 0;
+    if (!same) memset(found, 0, sizeof found);
+    if (told) for (int i = 0; i < TASTE_PEOPLE; i++) for (int j = 0; j < TASTE_ITEMS / 32; j++) found[i][j] |= got.found[i][j];
+    if (own) join(own);
+    base = key; base_names = names;
+    fresh = false; loaded = 0; saving = -1; bak_due = true;
+    LOGI("tastes: from a state%s, diary %08lX, %s", told ? "" : " without them", (unsigned long)key, unsure ? "not certain" : own ? "found" : "nothing yet");
+}
 
 int __real_memcard_diary_menu(u32 result, int loading);
 u32 __wrap_memcard_diary_menu(u32 result, int loading) {
@@ -130,6 +185,7 @@ u32 __wrap_memcard_diary_menu(u32 result, int loading) {
 
 static void start_with(u32 key) {
     memset(found, 0, sizeof found);
+    base = key; base_names = names_key(); unsure = false; bak_due = true;
     if (!key) { LOGI("tastes: a new game"); return; }
     Record *r = record_of(key);
     u32 names = names_key(), on_card[3];
@@ -141,13 +197,14 @@ static void start_with(u32 key) {
         if (!o->key || o->names != names || o->key == on_card[0] || o->key == on_card[1] || o->key == on_card[2]) continue;
         if (!r || o->seq > r->seq) r = o;
     }
-    if (r) memcpy(found, r->found, sizeof found);
+    if (r) { memcpy(found, r->found, sizeof found); base = r->key; }
     LOGI("tastes: diary %08lX, %s", (unsigned long)key, !r ? "nothing yet" : r->key == key ? "found" : "by its names");
 }
 
 static void keep(u32 key) {
     Record *r = record_of(key);
     if (!r) r = record_of(before);          /* (the diary written over is no more) */
+    if (unsure && r && r->names == names_key()) { join(r); unsure = false; }     /* it may be this game's: nothing known is lost */
     if (!r) {
         r = &file.r[0];
         for (int i = 1; i < RECORDS && r->key; i++) if (!file.r[i].key || file.r[i].seq < r->seq) r = &file.r[i];
@@ -156,15 +213,17 @@ static void keep(u32 key) {
     r->names = names_key();
     r->seq = ++file.seq;
     memcpy(r->found, found, sizeof found);
-    before = key;
+    before = base = key;
+    base_names = r->names;
+    if (bak_due) { bak = true; bak_due = false; }
     dirty = true;
     LOGI("tastes: kept with diary %08lX", (unsigned long)key);
 }
 
 /* once a frame: is the title on the screen, is the player in control */
 void tastes_frame(int frame, bool title, bool control) {
-    static bool fresh = true;
     if (!ready) return;
+    if (from_state) { from_state = false; go_on(); }
     if (title) {
         fresh = true;
         saving = -1;
@@ -183,13 +242,16 @@ void tastes_frame(int frame, bool title, bool control) {
 static void path_of(char *p, size_t n, const char *end) { snprintf(p, n, "%s/gostos.dat%s", g_cfg.save_dir, end); }
 
 void tastes_load(void) {
+    static const char *const end[3] = { "", ".tmp", ".bak" };
     char p[sizeof g_cfg.save_dir + 24];
-    for (int k = 0; k < 2; k++) {           /* (the new one, if it was cut short between the two names) */
-        path_of(p, sizeof p, k ? ".tmp" : "");
+    struct stat st;
+    for (int k = 0; k < 3; k++) {           /* (the new one, if it was cut short between the two names) */
+        path_of(p, sizeof p, end[k]);
         FILE *f = fopen(p, "rb");
         bool ok = f && fread(&file, 1, sizeof file, f) == sizeof file && file.magic == MAGIC;
         if (f) fclose(f);
         if (ok) break;
+        if (!k && !stat(p, &st)) { broken = true; LOGW("tastes: %s can't be read", p); }
         memset(&file, 0, sizeof file);
     }
     file.magic = MAGIC;
@@ -207,6 +269,13 @@ bool tastes_write(void) {                   /* false: could not */
     bool ok = f && fwrite(&out, 1, sizeof out, f) == sizeof out;
     if (f && fclose(f)) ok = false;
     if (!ok) return false;
+    if (broken || bak) {
+        char b[sizeof g_cfg.save_dir + 24];
+        struct stat st;
+        path_of(b, sizeof b, broken ? ".bad" : ".bak");
+        if (!stat(p, &st)) { remove(b); if (rename(p, b)) return false; }
+        broken = bak = false;
+    }
     remove(p);
     return !rename(t, p);
 }

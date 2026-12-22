@@ -37,6 +37,10 @@ int  taste_news(void);                                      /* just found out: 1
 void tastes_frame(int frame, bool title, bool control);
 void tastes_load(void);                                     /* these two: the painter's thread */
 bool tastes_write(void);
+void tastes_state_made(void);                               /* these four: runtime/savestate.c, the list kept in a state */
+int  tastes_state_write(FILE *f);
+void tastes_state_read(FILE *f);
+void tastes_state_loaded(void);
 
 /* ui_draw.c: a 320x240 picture in memory, sent to the screen when it is finished */
 enum { LEFT, CENTER, RIGHT };

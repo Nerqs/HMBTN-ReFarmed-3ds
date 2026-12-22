@@ -32,6 +32,10 @@ void platform_state_done(void);
 void sd_state_made(void);           /* 3ds/sd_thread.c */
 int sd_state_piece(FILE *f, const void *p, size_t n);
 void gpu_thread_state(bool loaded);
+void tastes_state_made(void);       /* 3ds/tastes.c: a list of its own after the parts; a state without it loads too */
+int tastes_state_write(FILE *f);
+void tastes_state_read(FILE *f);
+void tastes_state_loaded(void);
 #endif
 #include <time.h>
 #include <sys/stat.h>
@@ -238,6 +242,9 @@ static int write_state(int s) {
         ok = fwrite(&e, sizeof e, 1, f) == 1;
     }
     ok = ok && write_buf(f);
+#ifdef __3DS__
+    ok = ok && tastes_state_write(f);
+#endif
     ok = fclose(f) == 0 && ok;
     if (ok) ok = put_in_place(tmp, path);
     if (!ok) remove(tmp);
@@ -263,6 +270,9 @@ static int read_state(int s, Head *h) {
         else if (strncmp(e.name, part[i].name, sizeof e.name) || e.n != part[i].n) st = SS_OTHER;
     }
     if (st == SS_NONE && fread(buf, 1, total, f) != total) st = SS_ERROR;
+#ifdef __3DS__
+    tastes_state_read(st == SS_NONE ? f : NULL);
+#endif
     fclose(f);
     for (int i = 0; i < nparts && st == SS_NONE && h->lang < 0; i++)
         if (part[i].p == (void *)g_ram && memcmp(buf + part[i].off + CODE_LO, g_ram + CODE_LO, CODE_HI - CODE_LO))
@@ -394,6 +404,9 @@ void savestate_point(CPU *c) {
     if (want_load) {
         unsnap(buf);
         marks_state_loaded();
+#ifdef __3DS__
+        tastes_state_loaded();
+#endif
         done(SS_LOADED);
         LOGI("save state: slot %d loaded (frame %llu)", status_slot + 1, (unsigned long long)frame_count());
         return;
@@ -405,6 +418,7 @@ void savestate_point(CPU *c) {
     }
     snap(buf);
 #ifdef __3DS__
+    tastes_state_made();
     status_slot = want;
     writing = want;
     want = -1;
