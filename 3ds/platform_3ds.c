@@ -188,6 +188,7 @@ static void watchdog(void *arg) {
         fprintf(f, "stack %08lX, port_close %08lX\n", (unsigned long)main_sp, (unsigned long)port_close);
         gpu_thread_report(f);
         fclose(f);
+        sd_flush();
         FILE *d = fopen(DATA_DIR "freeze_stack.bin", "wb");
         if (d) { fwrite((void *)(main_sp - 0x20000), 1, 0x21000, d); fclose(d); }
         d = fopen(DATA_DIR "freeze_ram.bin", "wb");
@@ -206,11 +207,13 @@ static volatile bool closed;
 static void closer(void *arg) {
     (void)arg;
     ui_stop(); close_step("bottom screen");
+    sd_state_stop(); close_step("save state");
     disc_ahead_stop(); close_step("disc");
     snd_thread_stop(); close_step("sound thread");
     audio_stop(); close_step("sound");
     gpu_thread_stop(); close_step("graphics");
     gfxExit(); close_step("screens");
+    sd_stop(); close_step("log");
     closed = true;
 }
 static void on_exit_(void) { if (!closed) closer(NULL); }
@@ -226,6 +229,7 @@ void port_close(void) {
     remove(DATA_DIR "close.log");
     close_step("asked to close");
     memcard_flush();
+    gpu_thread_summary();
     platform_shutdown();
     close_step("save and log written");
     s32 prio = 0x30;
@@ -260,6 +264,7 @@ int platform_init(void) {
     APT_CheckNew3DS(&new_3ds);
     atexit(on_exit_);
     aptHook(&apt_cookie, on_apt, NULL);
+    sd_start();
     audio_start();
     snd_thread_start();
     gpu_thread_start();
@@ -269,13 +274,15 @@ int platform_init(void) {
     threadCreate(watchdog, NULL, 32 * 1024, 0x2D, gpu_core >= 0 ? 2 : 0, true);
     perf = fopen(DATA_DIR "perf.csv", "w");
     if (perf) fprintf(perf, "snd_ms,pica_ms,draws,decodes,readbacks,pica_wait_ms,better3d,mids,frame,fps,work_ms,work_max_ms,game_ms,spu_ms,cd_ms,wait_ms,gpu_ms,present_ms,shown,gaps,func,filled\n");
+    sd_file(SD_PERF, perf);
     ready = 1;
     work_start = next_frame = sec_start = svcGetSystemTick();
     return 0;
 }
 
 void platform_shutdown(void) {
-    if (perf) { fclose(perf); perf = NULL; }
+    if (perf) { perf = NULL; sd_file(SD_PERF, NULL); }        /* (written and closed) */
+    sd_flush();
 }
 
 void platform_error_box(const char *title, const char *msg) {
@@ -309,7 +316,9 @@ static void update_stats(int frame) {
 
     static u32 ld, lc, lr, lw, last_snd, last_mid;
     u32 a = hw_draws, b = hw_decodes, r = hw_readbacks, w = hw_wait, sn = tick_snd;
-    if (perf) fprintf(perf, "%.2f,%.2f,%.0f,%.1f,%lu,%.2f,%d,%lu,", ms(sn - last_snd) / n, (double)hw_gpu_ms, (double)(a - ld) / n, (double)(b - lc) / n, (unsigned long)(r - lr), ms(w - lw) / n, g_pgxp, (unsigned long)(mid_frames - last_mid));
+    static char row[400];
+    int len = 0;
+    if (perf) len = snprintf(row, sizeof row, "%.2f,%.2f,%.0f,%.1f,%lu,%.2f,%d,%lu,", ms(sn - last_snd) / n, (double)hw_gpu_ms, (double)(a - ld) / n, (double)(b - lc) / n, (unsigned long)(r - lr), ms(w - lw) / n, g_pgxp, (unsigned long)(mid_frames - last_mid));
     last_mid = mid_frames;
     char m[6][48];
     snprintf(m[0], 48, T(meter_speed), fps / 59.29 * 100, fps);
@@ -321,10 +330,9 @@ static void update_stats(int frame) {
     ui_meter(m);
     ld = a; lc = b; lr = r; lw = w; last_snd = sn;
     if (perf) {
-        fprintf(perf, "%d,%.1f,%.2f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%lu,%08lX,%lu\n", frame, fps, work, ms(t_work_max),
+        len += snprintf(row + len, sizeof row - (size_t)len, "%d,%.1f,%.2f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%lu,%08lX,%lu\n", frame, fps, work, ms(t_work_max),
                 game, spu, cd, wait, gpu, pre, shown, (unsigned long)audio_gaps, (unsigned long)g_cpu.cur_func, (unsigned long)snd_filled);
-        static int lines;
-        if (++lines % 5 == 0) fflush(perf);
+        if (len < (int)sizeof row) sd_line(SD_PERF, row, len);
     }
 #ifdef GPU_PROFILE
     profile(frame, n);
@@ -441,13 +449,14 @@ void port_loaded(void) {
 void platform_first_binding(int pad, int i, char *out, size_t n) { (void)pad; snprintf(out, n, "%s", i < 14 ? buttons[i].name : ""); }
 int platform_poll_quit(void) { return g_quit; }
 void platform_state_sync(void) {
+    sd_state_snap(true);
     gpu_thread_sync();
     snd_thread_hold(true);
     snd_thread_sync();
     audio_pause();                          /* the wait for it is no gap in the sound */
 }
 
-void platform_state_done(void) { snd_thread_hold(false); }
+void platform_state_done(void) { snd_thread_hold(false); sd_state_snap(false); }
 
 void platform_state_loaded(void) {
     snd_thread_hold(false);

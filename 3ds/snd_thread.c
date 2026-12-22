@@ -120,6 +120,7 @@ static void worker_main(void *arg) {
         }
         __dmb();
         r_pos = r + len;
+        __dmb();                             /* (as in publish) */
         tick_snd += (u32)svcGetSystemTick() - t;
         LightEvent_Signal(&progress);
     }
@@ -132,6 +133,7 @@ static void reserve(u32 n) {
 static void publish(u32 pos) {
     __dmb();
     w_pos = pos;
+    __dmb();                                 /* out before Signal looks at the event (see gpu_thread.c's publish) */
     LightEvent_Signal(&wake);
 }
 static void put(u32 c) {

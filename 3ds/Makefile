@@ -27,6 +27,7 @@ ifneq ($(findstring GPU_PROFILE,$(EXTRA)),)
 WRAPPED += gte_command mem_read32_slow
 endif
 WRAPPED += birthday_text_loaded gift_liked gift_sprite memcard_diary_menu
+WRAPPED += oGF_FARM_800C3D70 f_80032B84 f_8001719C    # noon_3ds.c: the game's own routines, called from other files
 WRAP   := $(foreach f,$(WRAPPED),-Wl,--wrap=$(f))
 
 GEN    := $(wildcard $(ROOT)/generated/*.c)

@@ -80,6 +80,7 @@ void cdrom_dma_read(uint32_t *dst, int words);
 void cdrom_event(void);
 void cdrom_read_event(void);
 int  cdrom_read_sector_raw(uint32_t lba, uint8_t *buf2352);
+extern bool cd_hurried;
 bool iso_find_file(const char *path, uint32_t *lba, uint32_t *size);
 bool cdpak_open(const char *path, uint32_t *total_sectors);
 int  cdpak_read_sector(uint32_t lba, uint8_t *buf2352);

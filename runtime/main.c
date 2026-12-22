@@ -77,6 +77,12 @@ void platform_error_box(const char *title, const char *msg);
 bool platform_set_binding(const char *key, const char *val);
 void platform_first_binding(int pad, int i, char *out, size_t n);
 
+#ifdef __3DS__
+void sd_line(int to, const char *text, int n);  /* 3ds/sd_thread.c: 0 is the log */
+void sd_file(int to, FILE *f);
+void sd_flush(void);
+#endif
+
 void log_msg(int level, const char *fmt, ...) {
     static const char *tag[] = { "ERROR", "WARN", "INFO", "DEBUG", "TRACE" };
     if (level > g_log_level) return;
@@ -86,6 +92,12 @@ void log_msg(int level, const char *fmt, ...) {
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     const char *who = g_machine ? "B " : "";     /* the second machine (machine.c) */
+#ifdef __3DS__
+    char line[2200];                             /* written later, by a thread of its own */
+    int n = snprintf(line, sizeof line, "[%s] f%llu %s%s\n", tag[level], (unsigned long long)frame_count(), who, buf);
+    sd_line(0, line, n < (int)sizeof line ? n : (int)sizeof line - 1);
+    return;
+#endif
     fprintf(stderr, "[%s] %s%s\n", tag[level], who, buf);
     if (log_file) { fprintf(log_file, "[%s] f%llu %s%s\n", tag[level], (unsigned long long)frame_count(), who, buf); fflush(log_file); }
 }
@@ -97,6 +109,9 @@ void fatal(const char *fmt, ...) {
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     log_msg(LOG_ERR, "FATAL: %s", buf);
+#ifdef __3DS__
+    sd_flush();
+#endif
     memcard_flush();
     platform_error_box("Harvest Moon: Back to Nature", buf);
     exit(1);
@@ -741,6 +756,9 @@ int main(int argc, char **argv) {
             log_file = fopen(lp, "w");
         }
     }
+#ifdef __3DS__
+    sd_file(0, log_file);
+#endif
     if (!g_cfg.screenshot_dir[0]) snprintf(g_cfg.screenshot_dir, sizeof g_cfg.screenshot_dir, "%sscreenshots", exe_dir);
     if (netplay_role() == 2) { g_cfg.record = 0; g_cfg.record_path[0] = 0; }   /* the host's session is the one */
     if (g_cfg.record && !g_cfg.record_path[0] && !g_cfg.headless) {   /* recordings/session_<date>_<time>.txt */

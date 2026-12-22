@@ -352,7 +352,10 @@ static void stop_reading(void) {
 
 /* fastcd: how many times faster data is read, the head seeks and commands answer (1 = 4x, as it
  * always was; 2 or more = that many times). Streamed music (XA) keeps the console's speed. */
+bool cd_hurried;        /* the drive hardly takes any time (3ds/noon_3ds.c, for the length of one read; not in a state) */
+
 static uint64_t cd_speed(void) {
+    if (cd_hurried) return 64;
     return g_cfg.fast_cd <= 0 ? 1 : g_cfg.fast_cd == 1 ? 4 : (uint64_t)g_cfg.fast_cd;
 }
 
@@ -398,6 +401,10 @@ void cdrom_read_event(void) {
         return;
     }
     if (!cd.reading) return;
+    if (cd_hurried && (cd.pending_data || cd.qn || (cd.int_flag & 7))) {     /* no faster than the game takes them */
+        sched_set(EV_CDROM_READ, g_cpu.cycles + 1000);
+        return;
+    }
     uint8_t raw[SECTOR_RAW];
     cdrom_read_sector_raw(cd.cur_lba, raw);
     memcpy(cd.last_hdr, raw + 12, 8);
@@ -483,7 +490,7 @@ static void exec_command(void) {
         bool was = cd.reading || cd.playing || cd.seeking;
         stop_reading();
         cd.pending_data = false;
-        resp_stat(2, now + (was ? ((cd.mode & 0x80) ? 0x10bd93 : 0x21181c) : 0x1df2));
+        resp_stat(2, now + (was && !cd_hurried ? ((cd.mode & 0x80) ? 0x10bd93 : 0x21181c) : 0x1df2));
         break;
     }
     case 0x0A: /* Init */

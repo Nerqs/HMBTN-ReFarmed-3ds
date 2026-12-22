@@ -29,6 +29,8 @@ void marks_state_loaded(void);  /* marks.c */
 #ifdef __3DS__
 void platform_state_sync(void);     /* 3ds/platform_3ds.c */
 void platform_state_done(void);
+void sd_state_made(void);           /* 3ds/sd_thread.c */
+int sd_state_piece(FILE *f, const void *p, size_t n);
 void gpu_thread_state(bool loaded);
 #endif
 #include <time.h>
@@ -155,8 +157,8 @@ static void path_of(int s, char *out, size_t n) {     /* s -1: --savestate-test'
 }
 
 #ifdef __3DS__
-/* the file is written by the bottom screen's thread (savestate_write_now): the game, paused by then,
- * doesn't wait the seconds the SD card takes; buf is not touched meanwhile (a load waits) */
+/* the file is written by a thread of its own (savestate_write_now, 3ds/sd_thread.c): the game, paused by
+ * then, doesn't wait the seconds the SD card takes; buf is not touched meanwhile (a load waits) */
 static volatile int writing = -1;
 #endif
 static void done(int st) {
@@ -164,6 +166,35 @@ static void done(int st) {
     status_slot = want >= 0 ? want : status_slot;
     serial++;
     want = -1;
+}
+
+/* the parts, on the 3DS in pieces: the SD card does one thing at a time, and a single write of it all
+ * kept the disc's reads waiting for a second */
+#define PIECE 65536
+static int write_buf(FILE *f) {
+#ifdef __3DS__
+    for (size_t at = 0; at < total; at += PIECE)
+        if (!sd_state_piece(f, buf + at, total - at < PIECE ? total - at : PIECE)) return 0;
+    return 1;
+#else
+    return fwrite(buf, 1, total, f) == total;
+#endif
+}
+
+/* the file made takes the place of the slot's (rename doesn't replace, neither here nor on Windows) */
+static int put_in_place(const char *tmp, const char *path) {
+#ifdef __3DS__
+    char old[1210];                     /* the old state is there until the new one is */
+    snprintf(old, sizeof old, "%s.old", path);
+    remove(old);
+    int had = rename(path, old) == 0;
+    if (rename(tmp, path)) { if (had) rename(old, path); return 0; }
+    if (had) remove(old);
+    return 1;
+#else
+    remove(path);
+    return rename(tmp, path) == 0;
+#endif
 }
 
 static int write_state(int s) {
@@ -174,6 +205,10 @@ static int write_state(int s) {
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "wb");
     if (!f) return 0;
+#ifdef __3DS__
+    static char whole[PIECE];           /* each piece one write, from a multiple of it on */
+    setvbuf(f, whole, _IOFBF, sizeof whole);
+#endif
     Head h;
     memset(&h, 0, sizeof h);
     memcpy(h.magic, MAGIC, 8);
@@ -190,12 +225,9 @@ static int write_state(int s) {
         e.n = part[i].n;
         ok = fwrite(&e, sizeof e, 1, f) == 1;
     }
-    ok = ok && fwrite(buf, 1, total, f) == total;
+    ok = ok && write_buf(f);
     ok = fclose(f) == 0 && ok;
-    if (ok) {
-        remove(path);                   /* (Windows: rename doesn't replace) */
-        ok = rename(tmp, path) == 0;
-    }
+    if (ok) ok = put_in_place(tmp, path);
     if (!ok) remove(tmp);
     if (s >= 0) info_read[s] = 0;
     return ok;
@@ -358,6 +390,7 @@ void savestate_point(CPU *c) {
     status_slot = want;
     writing = want;
     want = -1;
+    sd_state_made();
     return;
 #endif
     int ok = write_state(want);
@@ -366,7 +399,7 @@ void savestate_point(CPU *c) {
 }
 
 #ifdef __3DS__
-/* the bottom screen's thread: a state made at the hook, into its file */
+/* its thread: a state made at the hook, into its file */
 int savestate_write_now(void) {
     int s = writing;
     if (s < 0) return 0;
@@ -374,8 +407,9 @@ int savestate_write_now(void) {
     LOGI("save state: slot %d %s", s + 1, ok ? "written" : "NOT written");
     status_slot = s;
     status = ok ? SS_SAVED : SS_ERROR;
-    serial++;
+    __sync_synchronize();
     writing = -1;
+    serial++;
     return 1;
 }
 int savestate_writing(void) { return writing >= 0; }

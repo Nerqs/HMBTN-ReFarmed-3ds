@@ -2425,7 +2425,6 @@ static void painter_main(void *arg) {
             }
         }
         if (backup == 1) backup = copy_card() ? 2 : 3;
-        if (savestate_write_now()) changed++;
         if (store) { store = false; save_options(); }
         if (!tastes_write()) say(T(tastes_write_failed));
         svcSleepThread(16000000);

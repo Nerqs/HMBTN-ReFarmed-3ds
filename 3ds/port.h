@@ -7,7 +7,7 @@
 #include "ui_text.h"                               /* the bottom screen's text: 3ds/lang/<language>.txt */
 
 #define T(key) TX_##key                             /* a text of the bottom screen, as a string literal */
-#define PORT_VERSION "8.7"
+#define PORT_VERSION "8.8"
 
 #define DATA_DIR "sdmc:/3ds/hmbtn/"
 
@@ -21,6 +21,7 @@ extern volatile u32 shown_frames;                  /* pictures put on the top sc
 extern volatile u32 mid_frames, mid_draws;         /* in-between pictures shown, their batches */
 extern const char *volatile gpu_stage;             /* what the drawing thread waits for or does */
 void gpu_thread_report(FILE *f);
+void gpu_thread_summary(void);                      /* its waits, a line in the log at the end */
 void gpu_pica_report(FILE *f);                      /* when it hangs */
 void gpu_pica_flip(const GpuDisplay *d);
 bool gpu_pica_mid(const GpuDisplay *d);
@@ -59,7 +60,7 @@ void snd_thread_stop(void);
 void snd_thread_sync(void);
 void snd_thread_machine(MachineAdd add);           /* what a save state keeps of it */
 void snd_thread_loaded(void);
-int savestate_write_now(void);                     /* runtime/savestate.c, on the 3DS: the file of a state made */
+int savestate_write_now(void);                     /* runtime/savestate.c, on the 3DS: the file of a state made (sd_thread.c) */
 int savestate_writing(void);
 void ui_machine(MachineAdd add);                   /* what a save state keeps of the bottom screen's */
 void gpu_thread_state(bool loaded);                /* a save state: VRAM from the chip before, to it after */
@@ -67,6 +68,18 @@ void gpu_pica_state(bool loaded);
 void platform_state_sync(void);                    /* the threads done, before a state is made or put back */
 void snd_thread_report(FILE *f);
 void snd_thread_frame(void);
+
+/* sd_thread.c: the log, perf.csv and the save states' files, written by threads of their own */
+enum { SD_LOG, SD_PERF };
+void sd_start(void);
+void sd_stop(void);
+void sd_line(int to, const char *text, int n);     /* never waits; from any thread */
+void sd_file(int to, FILE *f);
+void sd_flush(void);
+void sd_state_snap(bool begins);
+void sd_state_made(void);
+int  sd_state_piece(FILE *f, const void *p, size_t n);
+void sd_state_stop(void);
 
 /* audio_3ds.c */
 void audio_push(const int16_t *stereo, int frames, bool hurried);
