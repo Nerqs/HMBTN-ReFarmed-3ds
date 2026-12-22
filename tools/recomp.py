@@ -481,6 +481,18 @@ SITE_HOOKS[0x80011C84] = 'savestate_point(c);'
 # (8001C0D4) has drawn the area's objects; in the delay slot of its last call (jal 80037848), s3 = the
 # TMD, s0 = past the objects' points.
 SITE_HOOKS[0x8001C194] = 'edge_fill(c);'
+# Waits that only an event can end, on the 3DS counted at once up to the last turn before that event:
+# the pad's byte loops for the SIO status (runtime/sio.c) ...
+SITE_HOOKS[0x8004732C] = 'SIO_SKIP(c, R[3] + 4u, 0x1u);'
+SITE_HOOKS[0x80047544] = 'SIO_SKIP(c, R[3] + 4u, 0x2u);'
+SITE_HOOKS[0x800473E8] = 'SIO_SKIP(c, R[3] + 4u, 0x2u);'
+# ... and its loops that call 80048190 until root counter 2 has gone far enough (runtime/sched.c)
+ENTRY_HOOKS[0x80048190] = ('if (R[31] == 0x80047044u || R[31] == 0x80047348u || R[31] == 0x800476ACu) '
+                          'TIMER2_SKIP(c);')
+# Run before the instruction at a label, the cycles so far counted:
+LABEL_HOOKS = {}
+LABEL_HOOKS[0x800475F0] = 'ACK_SKIP(c);'      # the pad's wait for a byte's acknowledge (runtime/sched.c) ...
+LABEL_HOOKS[0x80032D24] = 'VSYNC_SKIP(c);'    # ... and VSync's for the next VBlank
 TAG_STORES_IN = {0x80016280, 0x800165D8, 0x80016C08, 0x800D7144, *HUD_BUILDERS}
 # Functions whose cost stays at the console's speed under the overclock (CYC): the libetc
 # VSync wait (80032CFC) times out after (n-1) << 15 turns of its loop, so a faster loop would
@@ -1122,6 +1134,8 @@ class Emitter:
             if a in need:
                 flush()
                 P('L_%08X:' % a)
+                if a in LABEL_HOOKS and mod is self.main:
+                    P('  ' + LABEL_HOOKS[a])
             body_c = None
             if not i.has_delay:
                 cyc += insn_cycles(i)
