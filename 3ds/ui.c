@@ -759,9 +759,9 @@ static void pressed(u32 k) {                        /* only while paused */
         else if (!beast && k & KEY_A && lists[ANIMALS].sel < n) { beast = rec[lists[ANIMALS].sel]; changed++; }
         else if (!beast && dy) step_list(dy);
     } else if (page == FARM) {
-        if (k & KEY_A) open_notebook();
-        if (k & KEY_Y) farm_day_person(lists[FARM].sel);
-        if (dy) step_list(dy);
+        if (k & KEY_A) farm_day_person(lists[FARM].sel);        /* (a festival has nothing more to show) */
+        else if (k & KEY_Y) open_notebook();
+        else if (dy) step_list(dy);
     } else if (page == CROPS) {
         if (k & (KEY_A | KEY_Y)) open_fmap();
         if (dy) step_list(dy);
@@ -2230,8 +2230,8 @@ static void page_farm(void) {
         art_text(x + 26, Y_BOOK + 12, 1, LEFT, n ? INK : SOFT, 24, t);
     }
     draw_window(X_NOTEBOOK, Y_BOOK, 320 - 4 - X_NOTEBOOK, 34);
-    MENU_ICON(X_NOTEBOOK + 10, Y_BOOK + 5, 96, 0);
-    cursor(X_NOTEBOOK - 2, Y_BOOK - 2, 320 - X_NOTEBOOK, 38);
+    if (paused) art_text(X_NOTEBOOK + 5, Y_BOOK + 11, 1, LEFT, INK, 0, "Y");       /* the button that opens it, only in the pause */
+    MENU_ICON(X_NOTEBOOK + (paused ? 15 : 10), Y_BOOK + 5, 96, 0);
 }
 
 static void draw_switch(int x, int y, bool on, bool later) {
