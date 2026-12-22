@@ -347,6 +347,33 @@ void __wrap_gpu_write_gp0(uint32_t v) {
     if (!in_dma) publish();
 }
 
+/* a packet of the display list: gpu_write_gp0 of its n words (255 at most), the first at addr */
+void gpu_thread_packet(const uint8_t *ram, uint32_t addr, uint32_t n) {
+    if (!worker || !in_dma || addr + n * 4 > 0x200000u) {
+        for (uint32_t k = 0; k < n; k++) {
+            uint32_t v;
+            g_gp0_addr = (addr + k * 4) & 0x1FFFFCu;
+            memcpy(&v, ram + g_gp0_addr, 4);
+            __wrap_gpu_write_gp0(v);
+        }
+        return;
+    }
+    if (w_open && w_pos - w_hdr + n > MAX_PACKET + 1) publish();
+    if (!w_open) { reserve(MAX_PACKET + 2); w_hdr = w_pos++; w_open = true; }
+    const uint32_t *in = (const uint32_t *)(const void *)(ram + addr);
+    const bool tagged = wide_on;
+    uint32_t pos = w_pos;
+    for (uint32_t k = 0; k < n; k++, addr += 4, pos++) {
+        const uint32_t v = in[k], at = pos & MASK;
+        const u16 code = tagged ? wide_tag(addr, v) : 0;
+        check_read(v);
+        ring_code[at] = code;
+        if (has_prec(code)) ring_prec[at] = wide_prec[addr >> 2];
+        ring[at] = v;
+    }
+    w_pos = pos;
+}
+
 void __wrap_gpu_dma_write(const uint32_t *src, int words) {
     if (!worker) { __real_gpu_dma_write(src, words); return; }
     while (words > 0) {

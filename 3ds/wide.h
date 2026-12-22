@@ -13,7 +13,14 @@ extern bool wide_on, buf_wide[2];
 /* the game's thread */
 void wide_start(void);
 void wide_frame(void);
-u16  wide_tag(u32 addr, u32 value);
+typedef struct { u16 code, check; } WideTag;
+extern WideTag *wide_tags;                                  /* one per word of the game's memory */
+static inline u16 wide_check(u32 v) { return (u16)(v ^ v >> 16 ^ 0x5A5A); }
+static inline u16 wide_tag(u32 addr, u32 value) {           /* what the word at addr belongs to */
+    if (!wide_tags || addr == 0xFFFFFFFFu) return 0;
+    const WideTag *t = &wide_tags[(addr & 0x1FFFFCu) >> 2];
+    return t->code && t->check == wide_check(value) ? t->code : 0;
+}
 extern Prec *wide_prec;                                     /* one per word of the game's memory, for W_SOLID and W_ANCHOR */
 /* the drawing thread */
 void wide_scene(int on);

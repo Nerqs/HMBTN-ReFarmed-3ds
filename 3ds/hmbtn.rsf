@@ -112,6 +112,7 @@ AccessControlInfo:
     GetThreadContext: 59
     Break: 60
     OutputDebugString: 61
+    FlushProcessDataCache: 84
 
   ServiceAccessControl:
    - APT:U

@@ -46,6 +46,14 @@ void __wrap_cdrom_read_event(void) {
     t_cd += svcGetSystemTick() - t;
 }
 
+/* The data cache written back before the chip reads memory: asked of the kernel itself.  GSP's
+ * GSPGPU_FlushDataCache is a request to another process, which then makes this same call. */
+Result __real_GSPGPU_FlushDataCache(const void *adr, u32 size);
+Result __wrap_GSPGPU_FlushDataCache(const void *adr, u32 size) {
+    Result r = svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)adr, size);
+    return R_SUCCEEDED(r) ? r : __real_GSPGPU_FlushDataCache(adr, size);
+}
+
 #ifdef GPU_PROFILE      /* make EXTRA=-DGPU_PROFILE: where the time goes, in prof.csv */
 extern uint32_t prof_px[4], prof_tri, prof_fill, prof_copy, prof_upload, prof_blend;
 static u32 prof_gte, prof_gte_n, prof_io;

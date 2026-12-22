@@ -19,16 +19,14 @@ bool wide_on;
 int g_sprite_tags, g_sprite_on, g_sprite_depth, g_hud_call, g_held_call, g_item_call, g_menu_tile;
 int g_above_call, g_shadow_call, g_shadow_x, g_shadow_y;
 float g_sprite_ws = 1.0f;
-typedef struct { u16 code, check; } Tag;
 Prec *wide_prec;
-static Tag *tags;                                       /* one per word of the game's memory */
+WideTag *wide_tags;
 static struct { s16 x, y, cx, cy; u32 gen; float z; } anchors[1024];
 static GpuCam cam;
 static u32 gen = 2, player_gen;
 static int player_cx, player_cy, code_now, cy_now;
 static float z_now;
 
-static inline u16 check_of(u32 v) { return (u16)(v ^ v >> 16 ^ 0x5A5A); }
 static inline u32 slot_of(int x, int y) { return ((u32)(x * 73856093) ^ (u32)(y * 19349663)) & 1023u; }
 static int anchor_code(int cx) { return ANCHOR + 1024 + (cx < -1024 ? -1024 : cx > 1023 ? 1023 : cx); }
 static void anchor_set(int x, int y, int cx, int cy, float z) {
@@ -66,25 +64,20 @@ void gpu_sprite_alias(int ax, int ay, int bx, int by) {
     if ((ax != bx || ay != by) && anchors[i].gen + 1 >= gen && anchors[i].x == ax && anchors[i].y == ay) anchor_set(bx, by, anchors[i].cx, anchors[i].cy, anchors[i].z);
 }
 void gpu_sprite_tag(uint32_t addr, uint32_t value) {
-    if (!tags) return;
-    Tag *t = &tags[(addr & 0x1FFFFCu) >> 2];
+    if (!wide_tags) return;
+    WideTag *t = &wide_tags[(addr & 0x1FFFFCu) >> 2];
     t->code = (u16)(g_sprite_on ? code_now : NONE);
-    t->check = check_of(value);
+    t->check = wide_check(value);
     if (g_pgxp && t->code >= ANCHOR && t->code < TILE) wide_prec[(addr & 0x1FFFFCu) >> 2] = (Prec){ 0, (s16)cy_now, z_now };
 }
 /* a corner the GTE projected, stored in the display list */
 void gpu_pgxp_store(uint32_t addr, uint32_t value, int ok, float x, float y, float w) {
     u32 i = (addr & 0x1FFFFCu) >> 2;
-    if (!tags) return;
+    if (!wide_tags) return;
     ok = ok && w > 0;
-    tags[i].code = ok ? SOLID : NONE;
-    tags[i].check = check_of(value);
+    wide_tags[i].code = ok ? SOLID : NONE;
+    wide_tags[i].check = wide_check(value);
     if (ok) wide_prec[i] = (Prec){ (s16)((x - (float)(s16)value) * 256.0f), (s16)((y - (float)(s16)(value >> 16)) * 256.0f), w };
-}
-u16 wide_tag(u32 addr, u32 value) {
-    if (!tags || addr == 0xFFFFFFFFu) return 0;
-    const Tag *t = &tags[(addr & 0x1FFFFCu) >> 2];
-    return t->code && t->check == check_of(value) ? t->code : 0;
 }
 
 /* a 3D scene: 32 or more points projected since the last frame, or in one of the 10 before */
@@ -102,9 +95,9 @@ void wide_frame(void) {
 }
 void wide_start(void) {
     if (!wide_on) return;
-    tags = calloc(512 * 1024, sizeof *tags);
+    wide_tags = calloc(512 * 1024, sizeof *wide_tags);
     wide_prec = calloc(512 * 1024, sizeof *wide_prec);
-    if (!tags || !wide_prec) { free(tags); tags = NULL; wide_on = false; return; }
+    if (!wide_tags || !wide_prec) { free(wide_tags); wide_tags = NULL; wide_on = false; return; }
     g_sprite_tags = 1;
     g_sprite_ws = 0.8f;
     g_cfg.ws_w = 5;

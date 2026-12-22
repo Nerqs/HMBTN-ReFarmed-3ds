@@ -22,7 +22,7 @@ ARCH   := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS := -std=gnu11 -O2 -g -fno-strict-aliasing -fwrapv -mword-relocations -ffunction-sections $(ARCH) \
           $(EXTRA) -D__3DS__ -I. -I$(ROOT)/runtime -I$(ROOT)/generated -I$(CTRULIB)/include -I$(B)/obj
 WRAPPED := dma_write spu_catch_up spu_run spu_write16 spu_read16 spu_dma_write spu_dma_read cdrom_audio_sample cdrom_read_event gpu_write_gp0 gpu_write_gp1 gpu_dma_write gpu_dma_read \
-           gpu_read_data gpu_read_status gpu_vblank quick_bag_filter cheats_tick
+           gpu_read_data gpu_read_status gpu_vblank quick_bag_filter cheats_tick GSPGPU_FlushDataCache
 ifneq ($(findstring GPU_PROFILE,$(EXTRA)),)
 WRAPPED += gte_command mem_read32_slow
 endif
