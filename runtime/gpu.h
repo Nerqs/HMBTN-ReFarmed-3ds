@@ -194,6 +194,9 @@ extern unsigned g_texpack_gen;
 int      texpack_toggle(void);
 
 const uint16_t *gpu_vram(void);           /* 1024x512 16-bit VRAM (debug / screenshots) */
+#ifdef __3DS__
+const uint16_t *gpu_vram_rect(int x, int y, int w, int h);   /* gpu_vram, for reading only that rectangle */
+#endif
 uint32_t gpu_changes(void);       /* changes when anything that can alter the picture shown does */
 
 /* The second view (--p2, p2view.c): a second GPU (gpu_view2.c, the names above with view2_ before

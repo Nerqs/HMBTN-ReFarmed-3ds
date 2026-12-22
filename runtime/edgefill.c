@@ -50,6 +50,7 @@
 #define GP_POLYS 628u             /* gp+628: polygons drawn by the renderer (its result) */
 #define CELL 1600
 #define REACH 5                   /* copies outward, at most */
+_Static_assert((REACH + 1) * (REACH + 1) <= 64, "the offsets must fit in edge_cols' mask");
 #define MARGIN 48                 /* picture units around the view */
 #define FARM_KIND 1               /* the area the tuned values below were made for */
 #define RISE_MAX 400              /* the most a copy is raised or lowered by, a cell further (the farm: FARM_RISE_MAX) */
@@ -216,12 +217,118 @@ static int covered(int x0, int x1, int z0, int z1) {
     return on * 2 > area;
 }
 
+/* Which outward offsets survive the terrain overlap test. This depends on the
+ * area's model and overlap, while the camera still picks the copies every frame. */
+static struct {
+    uint64_t uncovered;
+    int ex, ez, sx, sz;
+} edge_cols[MAX_COLS];
+
+static void build_edge_columns(int overlap) {
+    for (int k = 0; k < ncols; k++) {
+        const Column *col = &cols[k];
+        edge_cols[k].uncovered = 0;
+        if (!col->count) continue;
+        int ex = find_col(col->x + CELL, col->z) < 0 ? 1 : find_col(col->x - CELL, col->z) < 0 ? -1 : 0;
+        int ez = find_col(col->x, col->z + CELL) < 0 ? 1 : find_col(col->x, col->z - CELL) < 0 ? -1 : 0;
+        int sx = col->x1 - col->x0, sz = col->z1 - col->z0;
+        if ((!ex && !ez) || sx < 200 || sz < 200) continue;
+        if (abs(sx - CELL) <= 200) sx = CELL;
+        if (abs(sz - CELL) <= 200) sz = CELL;
+        edge_cols[k].ex = ex; edge_cols[k].ez = ez;
+        edge_cols[k].sx = sx; edge_cols[k].sz = sz;
+        for (int a = 0; a <= (ex ? REACH : 0); a++)
+            for (int b = 0; b <= (ez ? REACH : 0); b++) {
+                if (!a && !b) continue;
+                int dx = ex * a * (sx - overlap), dz = ez * b * (sz - overlap);
+                if (!covered(col->x0 + dx, col->x1 + dx, col->z0 + dz, col->z1 + dz))
+                    edge_cols[k].uncovered |= UINT64_C(1) << (a * (REACH + 1) + b);
+            }
+    }
+}
+
 typedef struct { int32_t r[9], t[3], h, left, right, top, bottom; } View;   /* bounds: projection units about the centre */
+
+#ifdef __3DS__
+/* ARMv6 has no 64x64 multiply, and in_view runs thousands of times a frame. With |r| < 2^13, |coordinates| <= 2^15, |t| <= 2^19, h and the bounds < 2^10 every value
+ * below fits in 32 bits: a corner's sum < 3 * 2^28, its view coordinate < 2^19 + 2^18, times h or a
+ * bound < 2^30 */
+static int view_tiny;
+#define IVTINY(p) ((uint32_t)((p) + (1 << 15)) <= (uint32_t)(1 << 16))
+
+/* in_view, all of it in 32 bits. The sides matter only with no corner behind, so the depths come first. */
+static int in_view32(const View *v, int x0, int x1, int y0, int y1, int z0, int z1,
+                     int32_t left, int32_t right, int32_t top, int32_t bottom) {
+    const int32_t *r = v->r;
+    const int32_t zx[2] = {r[6] * x0, r[6] * x1}, zy[2] = {r[7] * y0, r[7] * y1}, zz[2] = {r[8] * z0, r[8] * z1};
+    int32_t vz[8], depth = 0x7FFFFFFF;
+    int behind = 0;
+    for (int k = 0; k < 8; k++) {
+        const int32_t d = vz[k] = v->t[2] + ((zx[k & 1] + zy[k >> 2] + zz[(k >> 1) & 1]) >> 12);
+        if (d < 64) behind = 1;
+        else if (d < depth) depth = d;
+    }
+    if (depth == 0x7FFFFFFF) return -1;
+    if (behind) return depth;
+    /* out on the left: s <= (left - 1) z for left <= 0 and s < left z above; and so on */
+    const int32_t h = v->h;
+    const int32_t la = left <= 0, ta = top <= 0, ra = right >= 0, ba = bottom >= 0;
+    const int32_t xx[2] = {r[0] * x0, r[0] * x1}, xy[2] = {r[1] * y0, r[1] * y1}, xz[2] = {r[2] * z0, r[2] * z1};
+    int l = 1, o = 1;
+    for (int k = 0; k < 8 && (l | o); k++) {
+        const int32_t s = (v->t[0] + ((xx[k & 1] + xy[k >> 2] + xz[(k >> 1) & 1]) >> 12)) * h;
+        if (s >= (left - la) * vz[k] + la) l = 0;
+        if (s <= (right + ra) * vz[k] - ra) o = 0;
+    }
+    if (l | o) return -1;
+    const int32_t yx[2] = {r[3] * x0, r[3] * x1}, yy[2] = {r[4] * y0, r[4] * y1}, yz[2] = {r[5] * z0, r[5] * z1};
+    l = o = 1;
+    for (int k = 0; k < 8 && (l | o); k++) {
+        const int32_t s = (v->t[1] + ((yx[k & 1] + yy[k >> 2] + yz[(k >> 1) & 1]) >> 12)) * h;
+        if (s >= (top - ta) * vz[k] + ta) l = 0;
+        if (s <= (bottom + ba) * vz[k] - ba) o = 0;
+    }
+    return l | o ? -1 : depth;
+}
+
+/* 1: in_view is -1 for every box inside the box (middle c, half sizes hs). The true (unrounded) view
+ * coordinates are linear, so what holds at the corners holds inside; the rounding (down, by less
+ * than 1 each) is covered by the slack: a corner's s < s + h, z < z + 1, and the same inside. */
+static int none_in_view(const View *v, const int c[3], const int hs[3]) {
+    if (!view_tiny) return 0;
+    const int32_t *r = v->r;
+    int32_t x[3][2];
+    for (int a = 0; a < 3; a++) {
+        x[a][0] = c[a] - hs[a] - 1; x[a][1] = c[a] + hs[a] + 1;      /* (the middle is rounded) */
+        if (!IVTINY(x[a][0]) || !IVTINY(x[a][1])) return 0;
+    }
+    const int32_t h = v->h, left = v->left - MARGIN - 1, right = v->right + MARGIN + 1;
+    const int32_t top = v->top - MARGIN - 1, bottom = v->bottom + MARGIN + 1;
+    int far_ = 1, near_ = 1, l = 1, o = 1, u = 1, d = 1;
+    for (int k = 0; k < 8 && (near_ | (far_ & (l | o | u | d))); k++) {
+        const int32_t px = x[0][k & 1], py = x[1][k >> 2], pz = x[2][(k >> 1) & 1];
+        const int32_t z = v->t[2] + ((r[6] * px + r[7] * py + r[8] * pz) >> 12);
+        if (z >= 64) near_ = 0;
+        if (z < 65) far_ = 0;
+        const int32_t sx = (v->t[0] + ((r[0] * px + r[1] * py + r[2] * pz) >> 12)) * h;
+        const int32_t sy = (v->t[1] + ((r[3] * px + r[4] * py + r[5] * pz) >> 12)) * h;
+        if (sx - left * z > -h - 2 * abs(left)) l = 0;
+        if (sx - right * z < h + 2 * abs(right)) o = 0;
+        if (sy - top * z > -h - 2 * abs(top)) u = 0;
+        if (sy - bottom * z < h + 2 * abs(bottom)) d = 0;
+    }
+    return near_ | (far_ & (l | o | u | d));
+}
+#endif
 
 /* the depth of the box (x0..x1, y0..y1, z0..z1) if it can be in the picture, else -1 */
 static int in_view(const View *v, int x0, int x1, int y0, int y1, int z0, int z1) {
     /* trunc(a / b) >= lim and <= lim, without the division (b > 0): a against a multiple of b */
     const int left = v->left - MARGIN, right = v->right + MARGIN, top = v->top - MARGIN, bottom = v->bottom + MARGIN;
+#ifdef __3DS__
+    if (view_tiny && IVTINY(x0) && IVTINY(x1) && IVTINY(y0) && IVTINY(y1) && IVTINY(z0) && IVTINY(z1))
+        return in_view32(v, x0, x1, y0, y1, z0, z1, left, right, top, bottom);
+#endif
 #define AT_LEAST(a, b, lim) ((lim) > 0 ? (a) >= (int64_t)(lim) * (b) : (a) > (int64_t)((lim) - 1) * (b))
 #define AT_MOST(a, b, lim) ((lim) < 0 ? (a) <= (int64_t)(lim) * (b) : (a) < (int64_t)((lim) + 1) * (b))
     const int64_t xs[2][3] = {{(int64_t)v->r[0] * x0, (int64_t)v->r[3] * x0, (int64_t)v->r[6] * x0}, {(int64_t)v->r[0] * x1, (int64_t)v->r[3] * x1, (int64_t)v->r[6] * x1}};
@@ -724,6 +831,8 @@ typedef struct { int16_t lo[3], hi[3]; uint32_t off; } PartPoly;
 static PartPoly *part_poly;
 static int part_first[4096], part_count[4096];          /* (count -1: no room, or too large: from the model) */
 static uint32_t part_hash;
+static uint32_t frame_hash;                             /* the area's hash, made by wide_parts for edge_fill of the same frame */
+static int frame_hash_set;
 static int part_n = -1;
 
 static void part_boxes(uint32_t table, int n) {
@@ -778,6 +887,11 @@ static int read_view(View *v) {
     v->right = gte_widescreen_widen(320 - ofx);
     v->top = -ofy;
     v->bottom = 240 - ofy;
+#ifdef __3DS__
+    view_tiny = v->h > 0 && v->h < 1024 && abs(v->left) < 900 && abs(v->right) < 900 && abs(v->top) < 900 && abs(v->bottom) < 900;
+    for (int k = 0; k < 9; k++) if (v->r[k] >= (1 << 13) || v->r[k] <= -(1 << 13)) view_tiny = 0;
+    for (int k = 0; k < 3; k++) if (v->t[k] > (1 << 19) || v->t[k] < -(1 << 19)) view_tiny = 0;
+#endif
     return v->h > 0;
 }
 
@@ -803,6 +917,8 @@ static void wide_parts(CPU *c) {
     if (n <= 0 || n > 4096) return;
     uint32_t points = c->r[16] - 8u * (uint32_t)n;             /* s0 walked past the objects' points (as in edge_fill) */
     uint32_t hash = area_hash_of(table, points, n);
+    frame_hash = hash;
+    frame_hash_set = 1;
     if (hash != part_hash || n != part_n) { part_boxes(table, n); part_hash = hash; part_n = n; }
 
     int16_t nrm[4][3];
@@ -833,6 +949,11 @@ static void wide_parts(CPU *c) {
     int cut = 0;
     for (int q = 0; q < ntodo; q++) {
         int i = todo[q];
+#ifdef __3DS__
+        /* no polygon of the part can be in view: neither the game's test nor theirs are needed (the
+         * last part's test is run all the same: it leaves the stack below as every one would) */
+        if (q < ntodo - 1 && none_in_view(&view, part_box[i].c, part_box[i].h)) continue;
+#endif
         c->r[29] = sp - 0x80;
         c->r[4] = points + 8u * (uint32_t)i;                   /* the game's own test of the part's point: drawn already if it passes */
         call_addr(c, PART_SEEN);
@@ -890,6 +1011,7 @@ static void wide_parts(CPU *c) {
 }
 
 void edge_fill(CPU *c) {
+    frame_hash_set = 0;
     wide_parts(c);
     const char *dir = export_dir();
     int fill = g_cfg.edgefill && g_cfg.ws_w, authored = g_cfg.mapext && g_cfg.ws_w;
@@ -900,7 +1022,7 @@ void edge_fill(CPU *c) {
     if (n <= 0 || n > 4096) return;
     uint32_t points = c->r[16] - 8u * (uint32_t)n;           /* s0 walked past the objects' points */
 
-    uint32_t hash = area_hash_of(table, points, n);
+    uint32_t hash = frame_hash_set ? frame_hash : area_hash_of(table, points, n);
     if (dir && export_due(hash)) area_export(dir, table, points, n, hash, (int16_t)MEM_R16(AREA_KIND));
     const Ext *authored_ext = authored ? ext_for(hash, table, points, n, (int16_t)MEM_R16(AREA_KIND)) : NULL;
     if (getenv("EF_DEBUG_EXT")) { static uint32_t last; if (hash != last) { last = hash; LOGI("edge_fill: area %08x kind %d, %d objects, %s", hash, (int16_t)MEM_R16(AREA_KIND), n, authored_ext ? "extension" : "no extension"); } }
@@ -909,7 +1031,8 @@ void edge_fill(CPU *c) {
     View v;
     if (!read_view(&v)) return;
     if (authored_ext) { ext_draw(c, authored_ext, &v, table); return; }       /* the authored ground, instead of the copies */
-    if (hash != area_hash || n != area_n) { build(table, points, n); area_hash = hash; area_n = n; }
+    int area_changed = hash != area_hash || n != area_n;
+    if (area_changed) { build(table, points, n); area_hash = hash; area_n = n; }
 
     /* the camera's place in the area: view = t + R p, so p = -R^T t */
     int cam[3];
@@ -921,43 +1044,42 @@ void edge_fill(CPU *c) {
     int farm = (int16_t)MEM_R16(AREA_KIND) == FARM_KIND;
     const char *eo = getenv("EF_OVERLAP"), *es = getenv("EF_SLACK");
     int overlap = eo ? atoi(eo) : farm ? FARM_OVERLAP : OVERLAP, slack_pct = es ? atoi(es) : farm ? 100 : 0;
+    static int edge_overlap;
+    if (area_changed || overlap != edge_overlap) {
+        build_edge_columns(overlap);
+        edge_overlap = overlap;
+    }
     /* the copies that can be seen, one per spot */
     static Copy copies[MAX_COPIES];
     static uint32_t spots[SPOTS];
     int ncopies = 0;
     memset(spots, 0, sizeof spots);
-    for (int k = 0; k < ncols; k++) {
+    for (int k = 0; k < ncols && ncopies < MAX_COPIES; k++) {
         const Column *col = &cols[k];
-        if (!col->count) continue;
-        int ex = find_col(col->x + CELL, col->z) < 0 ? 1 : find_col(col->x - CELL, col->z) < 0 ? -1 : 0;
-        int ez = find_col(col->x, col->z + CELL) < 0 ? 1 : find_col(col->x, col->z - CELL) < 0 ? -1 : 0;
-        int sx = col->x1 - col->x0, sz = col->z1 - col->z0;
-        if ((!ex && !ez) || sx < 200 || sz < 200) continue;
-        if (abs(sx - CELL) <= 200) sx = CELL;               /* a whole cell: the copies on the grid, no seams */
-        if (abs(sz - CELL) <= 200) sz = CELL;
-        for (int a = 0; a <= REACH; a++)
-            for (int b = 0; b <= REACH; b++) {
-                if ((!a && !b) || (a && !ex) || (b && !ez) || ncopies >= MAX_COPIES) continue;
-                int dx = ex * a * (sx - overlap), dz = ez * b * (sz - overlap), dy = (a * ex * col->rise_x * (sx - overlap) / sx) + (b * ez * col->rise_z * (sz - overlap) / sz);
-                /* the camera outside the edge a copy meets sees the edge's cliff (undrawn) if the copy is lower:
-                 * raise it; the camera inside sees the copy's own cliff if it is higher: lower it. Once per
-                 * axis it is shifted along, so that copies next to each other keep meeting */
-                if (a) dy += (cam[0] - (ex > 0 ? col->x1 : col->x0)) * ex > 0 ? -(col->slack_x * slack_pct / 100) : (col->slack_x * slack_pct / 100);
-                if (b) dy += (cam[2] - (ez > 0 ? col->z1 : col->z0)) * ez > 0 ? -(col->slack_z * slack_pct / 100) : (col->slack_z * slack_pct / 100);
-                if (abs(dy) > DY_MAX) continue;
-                int x0 = col->x0 + dx, x1 = col->x1 + dx, z0 = col->z0 + dz, z1 = col->z1 + dz;
-                if (covered(x0, x1, z0, z1)) continue;
-                int depth = in_view(&v, x0, x1, col->y0 + dy, col->y1 + dy, z0, z1);
-                if (depth < 0) continue;
-                /* the spot of the grid it covers (its middle), once */
-                int gx = floor_div((x0 + x1) / 2, CELL), gz = floor_div((z0 + z1) / 2, CELL);
-                uint32_t key = ((uint32_t)(gx & 0xFFFF) << 16 | (uint32_t)(gz & 0xFFFF)) + 1u, slot = (key * 2654435761u) % SPOTS;
-                while (spots[slot] && spots[slot] != key) slot = (slot + 1) % SPOTS;
-                if (spots[slot]) continue;
-                spots[slot] = key;
-                copies[ncopies].col = k; copies[ncopies].dx = dx; copies[ncopies].dy = dy; copies[ncopies].dz = dz; copies[ncopies].depth = depth;
-                ncopies++;
-            }
+        int ex = edge_cols[k].ex, ez = edge_cols[k].ez;
+        int sx = edge_cols[k].sx, sz = edge_cols[k].sz;
+        for (uint64_t mask = edge_cols[k].uncovered; mask && ncopies < MAX_COPIES; mask &= mask - 1) {
+            unsigned index = __builtin_ctzll(mask);
+            int a = index / (REACH + 1), b = index % (REACH + 1);
+            int dx = ex * a * (sx - overlap), dz = ez * b * (sz - overlap), dy = (a * ex * col->rise_x * (sx - overlap) / sx) + (b * ez * col->rise_z * (sz - overlap) / sz);
+            /* the camera outside the edge a copy meets sees the edge's cliff (undrawn) if the copy is lower:
+             * raise it; the camera inside sees the copy's own cliff if it is higher: lower it. Once per
+             * axis it is shifted along, so that copies next to each other keep meeting */
+            if (a) dy += (cam[0] - (ex > 0 ? col->x1 : col->x0)) * ex > 0 ? -(col->slack_x * slack_pct / 100) : (col->slack_x * slack_pct / 100);
+            if (b) dy += (cam[2] - (ez > 0 ? col->z1 : col->z0)) * ez > 0 ? -(col->slack_z * slack_pct / 100) : (col->slack_z * slack_pct / 100);
+            if (abs(dy) > DY_MAX) continue;
+            int x0 = col->x0 + dx, x1 = col->x1 + dx, z0 = col->z0 + dz, z1 = col->z1 + dz;
+            int depth = in_view(&v, x0, x1, col->y0 + dy, col->y1 + dy, z0, z1);
+            if (depth < 0) continue;
+            /* the spot of the grid it covers (its middle), once */
+            int gx = floor_div((x0 + x1) / 2, CELL), gz = floor_div((z0 + z1) / 2, CELL);
+            uint32_t key = ((uint32_t)(gx & 0xFFFF) << 16 | (uint32_t)(gz & 0xFFFF)) + 1u, slot = (key * 2654435761u) % SPOTS;
+            while (spots[slot] && spots[slot] != key) slot = (slot + 1) % SPOTS;
+            if (spots[slot]) continue;
+            spots[slot] = key;
+            copies[ncopies].col = k; copies[ncopies].dx = dx; copies[ncopies].dy = dy; copies[ncopies].dz = dz; copies[ncopies].depth = depth;
+            ncopies++;
+        }
     }
     { const char *e = getenv("EF_DEBUG"); FILE *dbg = e ? fopen(e, "w") : NULL; if (dbg) {
         fprintf(dbg, "EFDBG area %d n=%d ncols=%d ncopies=%d view l%d r%d t%d b%d h%d t=%d,%d,%d\n", (int16_t)MEM_R16(AREA_KIND), n, ncols, ncopies, v.left, v.right, v.top, v.bottom, v.h, v.t[0], v.t[1], v.t[2]);
