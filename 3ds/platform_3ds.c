@@ -1,6 +1,6 @@
 /* Nintendo 3DS frontend: the counterpart of runtime/platform_sdl.c.
  *
- * Top screen:    the game, 400x240 (wide_3ds.c, gpu_thread.c), or 320x240 centred without the graphics chip.
+ * Top screen:    the game, 400x240, or 320x240 centred (gpu_thread.c, c3d_renderer.c).
  * Bottom screen: the clock, the rucksack, the map and the other pages; pausing (ui.c).
  *
  * Every second a line is added to sdmc:/3ds/hmbtn/perf.csv.  The time spent in the sound and disc
@@ -8,10 +8,7 @@
 #include <ctype.h>
 #include "port.h"
 #include "disc_patch.h"
-#include "gpu_hw.h"
 #include "ui.h"
-#include "wide.h"
-#include "gte.h"
 
 u32 __stacksize__ = 4 * 1024 * 1024;      /* the recompiled code nests as deeply as the game does */
 
@@ -130,8 +127,7 @@ bool platform_set_binding(const char *key, const char *val) {
     if (!strcmp(key, "shots")) { opt_shots = atoi(val); return true; }
     if (!strcmp(key, "burst")) { opt_burst = atoi(val); return true; }       /* shots only in the 24 frames from here */
     if (!strcmp(key, "hash")) { opt_hash = atoi(val); return true; }
-    if (!strcmp(key, "pica")) { opt_renderer = atoi(val); return true; }
-    if (!strcmp(key, "wide")) return true;      /* (always, now) */
+    if (!strcmp(key, "pica") || !strcmp(key, "wide")) return true;      /* (always, now) */
     if (!strcmp(key, "sndthread")) { opt_sndthread = atoi(val); return true; }
     if (!strcmp(key, "soundfill")) { opt_soundfill = atoi(val); return true; }      /* 0: exact sound, for tests */
     if (!strcmp(key, "gputhread")) { opt_thread = atoi(val); return true; }
@@ -210,6 +206,7 @@ static void close_step(const char *what) {
     if (f) { fprintf(f, "%6.0f ms  %s\n", ms(svcGetSystemTick() - start), what); fclose(f); }
 }
 
+volatile bool port_closing;
 static volatile bool closed;
 static void closer(void *arg) {
     (void)arg;
@@ -231,6 +228,7 @@ static void on_exit_(void) { if (!closed) closer(NULL); }
 void platform_shutdown(void);
 void port_close(void) {
     watching = false;
+    port_closing = true;
     remove(DATA_DIR "close.log");
     close_step("asked to close");
     memcard_flush();
@@ -262,8 +260,7 @@ int platform_init(void) {
     int here;
     main_sp = (uintptr_t)&here & ~7u;
     osSetSpeedupEnable(true);                        /* New 3DS: 804 MHz + L2 cache */
-    gfxInit(GSP_BGR8_OES, GSP_RGB565_OES, false);    /* (room for 24 bits: gpu_pica.c switches) */
-    gfxSetScreenFormat(GFX_TOP, GSP_RGB5_A1_OES);
+    gfxInit(GSP_BGR8_OES, GSP_RGB565_OES, false);
     gfxSetDoubleBuffering(GFX_BOTTOM, false);
     APT_CheckNew3DS(&new_3ds);
     atexit(on_exit_);
@@ -322,7 +319,7 @@ static void update_stats(int frame) {
     char m[6][48];
     snprintf(m[0], 48, T(meter_speed), fps / 59.29 * 100, fps);
     snprintf(m[1], 48, T(meter_game), work - wait);
-    snprintf(m[2], 48, T(meter_gpu), (double)hw_gpu_ms, g_gpu_hw ? T(meter_on) : T(meter_off));
+    snprintf(m[2], 48, T(meter_gpu), (double)hw_gpu_ms, T(meter_on));
     snprintf(m[3], 48, T(meter_sound), ms(sn - last_snd) / n, audio_state, (unsigned long)audio_gaps);
     snprintf(m[4], 48, T(meter_frames), shown);
     snprintf(m[5], 48, T(meter_version), PORT_VERSION, new_3ds ? "New" : "Old");
@@ -350,7 +347,7 @@ static bool loading(void) {
     u32 n = hw_changes;
     quiet = n - last <= 24 ? quiet + 1 : 0;
     last = n;
-    bool now = quick_loading(quiet > 6 && g_gpu_hw && ui_played() && !platform_3d_scene());
+    bool now = quick_loading(quiet > 6 && ui_played() && !platform_3d_scene());
     quick_hold_music(now);
     return now;
 }
@@ -361,9 +358,7 @@ void platform_frame(void) {
     u64 t0 = svcGetSystemTick();
     main_stage = "drawing thread";
     gpu_thread_frame(frame);
-    g_pgxp = wide_on && g_cfg.better3d;
-    g_interp = g_pgxp && g_cfg.interp;
-    gte_set_precise_cull(g_pgxp);
+    gpu_thread_options();
     main_stage = "sound thread";
     snd_thread_frame();
     main_stage = "frame";
@@ -432,9 +427,15 @@ void port_defaults(void) {
  * became the default are switched on once ("defaults" says it was done), the rest is respected. */
 
 void port_loaded(void) {
-    g_cfg.interp = 0;                                /* (removed: too slow in the town; an older hmbtn.ini may still ask for it) */
+    /* the picture is always drawn by the graphics chip, 400 wide, through ReFarmed's hooks for the PC's */
+    g_cfg.renderer_vk = 1;
+    g_cfg.upscale = 2;
+    g_cfg.ws_w = 5; g_cfg.ws_h = 3;
+    g_cfg.pgxp = g_cfg.perspective = 1;              /* (better3d switches them: gpu_thread_options) */
+    g_cfg.smoothshading = g_cfg.depthtest = g_cfg.crackfix = g_cfg.ssaa = 0;
+    if (defaults_done < 9) g_cfg.interp = 0;         /* (8.7 and before had it removed: an old hmbtn.ini may still ask for it) */
     if (defaults_done >= DEFAULTS) return;
-    Config keep = g_cfg;
+    Config keep = g_cfg;                             /* (with what is always so, above) */
     port_defaults();
     keep.better3d = g_cfg.better3d;
     if (defaults_done < 6) keep.giftback = g_cfg.giftback;
@@ -463,3 +464,4 @@ void platform_state_loaded(void) {
     gpu_thread_state(true);
 }
 void platform_crt(int mode) { (void)mode; }
+void platform_vulkan(void) {}

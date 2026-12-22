@@ -920,9 +920,6 @@ int main(int argc, char **argv) {
     /* sprite quads at projected points are found by their tags, so texture packs record tags too
      * (without pgxp and widescreen they don't move or scale anything) */
     g_sprite_tags = (gpu_upscale() > 1 || (vk && g_cfg.upscale > 1)) && (g_pgxp || g_cfg.ws_w || g_texpack || g_texdump || g_texpack3d || g_texdump3d || g_btnstyle);
-#ifdef __3DS__
-    { extern void wide_start(void); wide_start(); }         /* 3ds/wide_3ds.c */
-#endif
     if (g_cfg.interp && g_pgxp) gpu_interp_enable();
     else if (g_cfg.interp) LOGW("interp needs upscale 2 or more and pgxp");
     p2view_init();

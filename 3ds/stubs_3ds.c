@@ -3,21 +3,28 @@
 #include "port.h"
 #include "workers.h"
 
-/* ---- gpu.c's extras for the upscaled picture */
-int g_pgxp, g_pgxp_persp, g_pgxp_cracks, g_truecolor, g_smooth_shading, g_interp, g_gpu_route;
-double g_depth_margin;
-uint32_t g_gp0_addr = 0xFFFFFFFFu;
+/* ---- gpu_band*.c, gpu_replay2.c, gpu_replay3.c: the CPU's own drawing at the upscale, by more threads */
 int g_hd_images, g_smooth_sprites;
-int (*g_scene_3d)(void);
-void gpu_set_upscale(int n) { (void)n; }
-int  gpu_upscale(void) { return 1; }
-void gpu_set_threads(int n) { (void)n; }
-int  gpu_threads(void) { return 0; }
-void gpu_interp_enable(void) {}
-void gpu_smooth_scan(uint32_t addr, const uint8_t *ram, uint32_t h, int32_t ofx, int32_t ofy) {
-    (void)addr; (void)ram; (void)h; (void)ofx; (void)ofy;
-}
+void band1_run(int32_t y0, int32_t y1) { (void)y0; (void)y1; }
+void band2_run(int32_t y0, int32_t y1) { (void)y0; (void)y1; }
+void band3_run(int32_t y0, int32_t y1) { (void)y0; (void)y1; }
+void band4_run(int32_t y0, int32_t y1) { (void)y0; (void)y1; }
+void gpu_replay_run(const void *j, int32_t y0, int32_t y1) { (void)j; (void)y0; (void)y1; }
+void gpu_replay_run2(const void *j, int32_t y0, int32_t y1) { (void)j; (void)y0; (void)y1; }
+void gpu_replay_run3(const void *j, int32_t y0, int32_t y1) { (void)j; (void)y0; (void)y1; }
 /* ---- texpack.c */
+unsigned g_texpack_gen;
+int  texpack_glyph(int w, int h, const uint16_t *idx) { (void)w; (void)h; (void)idx; return -1; }
+const TexImage *texpack_button(int g) { (void)g; return NULL; }
+const TexImage *texpack_pair(int pair, int half) { (void)pair; (void)half; return NULL; }
+const uint16_t *texpack_thin(const TexImage *r, int rad) { (void)rad; return r->px; }
+uint64_t texpack_key(int w, int h, const uint16_t *px) { (void)w; (void)h; (void)px; return 0; }
+const TexImage *texpack_find(uint64_t key) { (void)key; return NULL; }
+void texpack_dump(uint64_t key, int w, int h, const uint16_t *px) { (void)key; (void)w; (void)h; (void)px; }
+uint64_t texpack_key3d(uint64_t u, uint32_t pal, int bits) { (void)u; (void)pal; (void)bits; return 0; }
+const TexImage *texpack_find3d(uint64_t key) { (void)key; return NULL; }
+const TexHint *texpack_hints3d(int *n) { *n = 0; return NULL; }
+void texpack_dump3d(uint64_t key, const char *name, int w, int h, const uint16_t *px) { (void)key; (void)name; (void)w; (void)h; (void)px; }
 int g_texpack, g_texdump, g_artfix, g_texpack3d, g_texdump3d, g_btnstyle;
 int  texpack_load(const char *dir) { (void)dir; return 0; }
 int  texpack_load3d(const char *dir) { (void)dir; return 0; }
@@ -70,6 +77,20 @@ const uint8_t *p2view_ram(void) { return NULL; }
 void view2_gpu_write_gp0(uint32_t v) { (void)v; }
 void view2_gpu_load_state(const void *src) { (void)src; }
 const uint16_t *view2_gpu_vram(void) { return gpu_vram(); }
+uint32_t view2_g_gp0_addr;
+void view2_gpu_write_gp1(uint32_t v) { (void)v; }
+uint32_t view2_gpu_read_data(void) { return 0; }
+uint32_t view2_gpu_read_status(void) { return 0; }
+void view2_gpu_vblank(void) {}
+void view2_gpu_held_begin(int on) { (void)on; }
+void view2_gpu_hud_begin(int on) { (void)on; }
+void view2_gpu_menu_begin(int period) { (void)period; }
+void view2_gpu_pgxp_store(uint32_t addr, uint32_t value, int ok, float x, float y, float w) { (void)addr; (void)value; (void)ok; (void)x; (void)y; (void)w; }
+void view2_gpu_set_camera(const int16_t r[9], int32_t tx, int32_t ty, int32_t tz, uint32_t h, int32_t ofx, int32_t ofy) { (void)r; (void)tx; (void)ty; (void)tz; (void)h; (void)ofx; (void)ofy; }
+void view2_gpu_sprite_alias(int ax, int ay, int bx, int by) { (void)ax; (void)ay; (void)bx; (void)by; }
+void view2_gpu_sprite_anchor(int x, int y, float dx, float dy, float s, float z, int player) { (void)x; (void)y; (void)dx; (void)dy; (void)s; (void)z; (void)player; }
+void view2_gpu_sprite_begin(int x, int y) { (void)x; (void)y; }
+void view2_gpu_sprite_tag(uint32_t addr, uint32_t value) { (void)addr; (void)value; }
 
 /* ---- netplay.c */
 void netplay_host(int port) { (void)port; }
