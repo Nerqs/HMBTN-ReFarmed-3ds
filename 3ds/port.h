@@ -7,7 +7,7 @@
 #include "ui_text.h"                               /* the bottom screen's text: 3ds/lang/<language>.txt */
 
 #define T(key) TX_##key                             /* a text of the bottom screen, as a string literal */
-#define PORT_VERSION "8.8"
+#define PORT_VERSION "8.14"
 
 #define DATA_DIR "sdmc:/3ds/hmbtn/"
 
@@ -46,6 +46,13 @@ const u16 *gpu_pica_low(void);
 const u16 *gpu_pica_top(bool *c24);                     /* testing: the top screen's picture */
 extern const char *volatile pause_text;
 extern const char *volatile below_button;
+extern const char *volatile below_row[4];           /* buttons under it, side by side on a panel: A to Z and a to z only */
+#define X_BELOW 25                                  /* their place: under the menu's window (25,16 270x149), as wide as it; */
+#define Y_BELOW 168                                 /* the help's window (26,164 267x62) is not drawn meanwhile (ui_store.c) */
+#define W_BELOW 270
+#define H_BELOW 30
+extern volatile int below_down;                     /* the game's picture and its row are this much further down (ui_store.c) */
+#define DOWN_BELOW 13                               /* the window and the row, lines 16 to 197: as much free above as below */
 
 /* snd_thread.c: the sound unit on core 2 */
 extern int opt_sndthread, opt_soundfill;

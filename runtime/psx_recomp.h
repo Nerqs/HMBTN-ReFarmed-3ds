@@ -271,6 +271,15 @@ void first_house_cabinet(void);                 /* ... the first house's boxes o
 void small_draw_room(void);                     /* ... more room for the 2D drawing */
 void names_open(CPU *c);                      /* names.c: the naming screen opened ... */
 void names_buttons(CPU *c);                   /* ... and its buttons read: Select picks a random name */
+void names_question(CPU *c);                  /* ... and "is this right?" */
+void names_date_buttons(CPU *c);              /* the birthday's buttons read ... */
+void names_date_question(CPU *c);             /* ... and its question's */
+void names_text(CPU *c);                      /* a text asked for: the question kept in place of the help */
+void names_hold(CPU *c);                      /* the text's frame: a naming's question is left in its window ... */
+void names_held(void);
+int names_stays(uint32_t ra);                 /* ... which is not closed for the next text */
+extern int g_names_below;                     /* the naming and birthday screens are on another screen: not drawn here */
+#define names_unseen(ra) (g_names_below && (ra) - 0x80023060u < 0x14A0u)
 void stamina_window(CPU *c);                    /* fixes.c: the stamina under the clock */
 void stamina_glyph_seen(CPU *c);
 int ja_unpack(CPU *c);                           /* japanese.c: the Japanese disc's font (--lang ja) */
@@ -385,6 +394,11 @@ uint32_t bulk_feed_most(CPU *c, uint32_t most);   /* ... and fodder / chicken fe
 uint32_t egg_reach(uint32_t half, uint32_t item);       /* eggs picked up from wider (eggreach) */
 void fish_window(CPU *c);                               /* easier fishing (easyfish) */
 uint32_t fish_wait(uint32_t wait);
+void fish_bite(CPU *c);
+uint32_t between_call(CPU *c, uint32_t func, uint32_t a0, uint32_t a1);     /* a routine called from a hook: every register kept */
+int pile_amount_asked(int *n, int *most);              /* a storage menu asks how many of a pile */
+void fish_item(CPU *c);
+uint32_t fish_caught(uint32_t item);
 void mine_dig_spot(CPU *c);                             /* the whole mine floor digs (minedig) */
 uint32_t mine_ladder_roll(uint32_t below);
 uint32_t bag_stack_full(CPU *c, uint32_t last);        /* piles in the rucksack (bagstack) */

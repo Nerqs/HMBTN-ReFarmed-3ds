@@ -181,10 +181,22 @@ static int write_buf(FILE *f) {
 #endif
 }
 
+#ifdef __3DS__
+/* the power went between the two renames of put_in_place: the old state is still there, under its other name */
+static void bring_back(const char *path) {
+    char old[1210];
+    struct stat a;
+    if (stat(path, &a) == 0) return;
+    snprintf(old, sizeof old, "%s.old", path);
+    if (stat(old, &a) == 0 && rename(old, path) == 0) LOGI("save state: %s was only there as .old: put back", path);
+}
+#endif
+
 /* the file made takes the place of the slot's (rename doesn't replace, neither here nor on Windows) */
 static int put_in_place(const char *tmp, const char *path) {
 #ifdef __3DS__
     char old[1210];                     /* the old state is there until the new one is */
+    bring_back(path);                   /* (or it would be thrown away here) */
     snprintf(old, sizeof old, "%s.old", path);
     remove(old);
     int had = rename(path, old) == 0;
@@ -237,6 +249,9 @@ static int write_state(int s) {
 static int read_state(int s, Head *h) {
     char path[1200];
     path_of(s, path, sizeof path);
+#ifdef __3DS__
+    bring_back(path);                   /* (nothing is being written: savestate_request) */
+#endif
     FILE *f = fopen(path, "rb");
     if (!f) return SS_EMPTY;
     int st = SS_NONE;
@@ -299,6 +314,9 @@ int savestate_slot_info(int s, char *out, int n) {
         info[s][0] = 0;
         char path[1200];
         path_of(s, path, sizeof path);
+#ifdef __3DS__
+        if (writing < 0) bring_back(path);      /* (else the writer may be between its renames) */
+#endif
         FILE *f = fopen(path, "rb");
         Head h;
         if (f) {

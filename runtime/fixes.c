@@ -1505,6 +1505,13 @@ static int amount_still(void) {
     return 0;
 }
 
+/* a storage menu asks how many: the number and the most there can be */
+int pile_amount_asked(int *n, int *most) {
+    *n = amt_n;
+    *most = amt_most;
+    return amt_on == AMT_MENU && amount_still();
+}
+
 /* entry of 800F7AA0: 1 = the buttons were taken here */
 int pile_amount_input(CPU *c) {
     if (!g_cfg.pileamount || !g_cfg.bagstack) { amt_on = 0; return 0; }
@@ -1619,8 +1626,23 @@ int pile_amount_number(CPU *c) {
  * ticks as 8012DB48 holds to let go of the button (state 3: the catch, 80120414) before it gets
  * away. 80120358 sets both: the moment rand(25) + 5 (rand(10) + 5 at one kind of water), so 5 to
  * 29 ticks, and the countdown from a table by the time of day (15 to 210, 801285F4). With the mod
- * the moment is at least FISH_WINDOW and the countdown half as long. What bites is the game's own. */
+ * the moment is at least FISH_WINDOW and the countdown half as long.
+ *
+ * A bite also makes a sound (the game has only the rod's picture and the pad's shaking for it): one
+ * of the game's effects (8001FABC). 16, the splash of a thing thrown into water, is of the farm's bank
+ * and in the same program of it as 15, reeling in, so it is there wherever one fishes.
+ *
+ * What bites: the catch rolls 0-99 and walks a table picked by the water and the season (how many,
+ * then a weight and an item each) until the weights added up pass the roll. Half of what falls on
+ * junk is given to the table's own fish, by their weights: the same as a table with half the junk,
+ * without writing to it. Nothing, the Power Berry, the bottle and the special fish keep their chance
+ * and what they ask for, and a water with none of the three fish keeps its table (summer's and
+ * 801286F8). The one more roll is the game's own, made only when junk came. */
 #define FISH_WINDOW 45
+#define BITE_SOUND 16                                /* 8001FABC's; -1 none */
+#define FISH_LARGE 161                               /* 162 medium, 163 small */
+#define FISH_SMALL 163
+static int fish_swap;                                /* the fish in place of the junk the walk stands at */
 void fish_window(CPU *c) {                           /* after the moment is stored (801203D4, s1 + 0) */
     if (!g_cfg.easyfish) return;
     if ((int32_t)MEM_R32(c->r[17]) < FISH_WINDOW) MEM_W32(c->r[17], FISH_WINDOW);
@@ -1629,6 +1651,51 @@ uint32_t fish_wait(uint32_t wait) {                  /* the countdown just loade
     if (!g_cfg.easyfish) return wait;
     int w = (int16_t)wait;
     return (uint32_t)(w > 1 ? (w + 1) / 2 : w);
+}
+uint32_t between_call(CPU *c, uint32_t func, uint32_t a0, uint32_t a1) {     /* between two instructions: the registers kept */
+    uint32_t regs[32], hi = c->hi, lo = c->lo;
+    memcpy(regs, c->r, sizeof regs);
+    c->r[29] -= 0x80;
+    c->r[4] = a0;
+    c->r[5] = a1;
+    call_addr(c, func);
+    uint32_t v = c->r[2];
+    memcpy(c->r, regs, sizeof regs);
+    c->hi = hi;
+    c->lo = lo;
+    return v;
+}
+void fish_bite(CPU *c) {                             /* a fish bites: state 1 just stored (801201B8) */
+    if (g_cfg.easyfish && BITE_SOUND >= 0) between_call(c, 0x8001FABCu, (uint32_t)BITE_SOUND, 0);
+}
+static bool is_junk(int item) { return item == 62 || item == 233 || item == 235 || item == 236; }   /* branch, can, boots, bone */
+/* the walk came to its item (80120544: v1 and a0 have it, s3 its place in the table, s5 which one, s6 how many) */
+void fish_item(CPU *c) {
+    fish_swap = 0;
+    if (!g_cfg.easyfish || !is_junk((int32_t)c->r[3])) return;
+    uint32_t first = c->r[19] - 4u * c->r[21], all = 0;
+    for (uint32_t i = 0; i < c->r[22]; i++) {
+        int item = (int16_t)MEM_R16(first + 4 * i + 2);
+        if (item >= FISH_LARGE && item <= FISH_SMALL) all += MEM_R16(first + 4 * i);
+    }
+    if (!all) return;
+    uint32_t roll = between_call(c, 0x80012A34u, 2 * all, 0);              /* rand: 0 .. 2 * all - 1 */
+    if (roll < all) return;                          /* half of it stays junk */
+    roll -= all;
+    for (uint32_t i = 0; i < c->r[22]; i++) {
+        int item = (int16_t)MEM_R16(first + 4 * i + 2);
+        if (item < FISH_LARGE || item > FISH_SMALL) continue;
+        uint32_t w = MEM_R16(first + 4 * i);
+        if (roll < w) { fish_swap = item; break; }
+        roll -= w;
+    }
+    if (fish_swap) c->r[3] = c->r[4] = (uint32_t)fish_swap;          /* (a fish: the count of catches without one begins again) */
+}
+uint32_t fish_caught(uint32_t item) {                /* the item read once more, to be returned (801205E8, v0) */
+    if (!fish_swap) return item;
+    item = (uint32_t)fish_swap;
+    fish_swap = 0;
+    return item;
 }
 
 /* The mine's floors (minedig). Each floor is 10 x 10 squares; a dig (80113310) at a square not dug

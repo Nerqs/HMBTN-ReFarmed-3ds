@@ -26,8 +26,8 @@ WRAPPED := dma_write spu_catch_up spu_run spu_write16 spu_read16 spu_dma_write s
 ifneq ($(findstring GPU_PROFILE,$(EXTRA)),)
 WRAPPED += gte_command mem_read32_slow
 endif
-WRAPPED += birthday_text_loaded gift_liked gift_sprite memcard_diary_menu
-WRAPPED += oGF_FARM_800C3D70 f_80032B84 f_8001719C    # noon_3ds.c: the game's own routines, called from other files
+WRAPPED += birthday_text_loaded gift_liked gift_sprite memcard_diary_menu pile_amount_input pile_amount_draw names_buttons
+WRAPPED += oGF_FARM_800C3D70 f_80032B84 f_8001719C f_800225C4    # noon_3ds.c, ui_store.c: the game's own routines, called from other files
 WRAP   := $(foreach f,$(WRAPPED),-Wl,--wrap=$(f))
 
 GEN    := $(wildcard $(ROOT)/generated/*.c)

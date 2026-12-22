@@ -47,6 +47,10 @@ aperte START para pausar e passar por elas com L e R.
 - **Fazenda.** Frutas secretas, energia e cansaço, dinheiro, madeira e os outros estoques, os peixes do
   lago, e os próximos dias: festivais e aniversários. Toque num aniversário para abrir o morador.
   *Caderno* abre o menu original do jogo.
+- **Baú, armário e geladeira.** Os menus deles abrem na tela de baixo: toque num item, escolha quantos e
+  mova. Os botões continuam funcionando como antes.
+- **Nomes e aniversário.** Um teclado de toque quando o jogo pede um nome, e um calendário com as quatro
+  estações para escolher o seu aniversário.
 - **Opções**, na engrenagem, também na tela inicial (abaixo).
 - **Save states:** quatro lugares em Opções > Estados. Um segundo toque confirma, para nada se perder
   sem querer. Os saves do cartão de memória continuam como sempre.
@@ -114,7 +118,7 @@ save avisam antes e guardam uma cópia do cartão de memória. A maioria vem do
 | Escolher a construção | Você decide a ordem com o carpinteiro |
 | Contratar duendes | Pagos, por uma semana ou 30 dias |
 | Loja de roupas | A Anna vende macacões de 10 cores |
-| Pesca mais fácil | Mais tempo para puxar e menos espera. Vem desligada |
+| Pesca mais fácil | Som ao fisgar, mais tempo para puxar, menos espera e menos lixo. Vem desligada |
 | Mina inteira | Beiradas e perto da escada também dão minério. Vem desligada |
 
 </details>

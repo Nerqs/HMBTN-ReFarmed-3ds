@@ -167,6 +167,7 @@ static struct { bool held; int x, y; } finger;      /* the touch of this frame, 
 #define GAME_MODE 0x800A047Cu
 #define FMAP_STEP 0x8012DB58u
 
+void ui_changed(void) { changed++; }
 static void open_page(int p);
 static void show_thing(const Thing *t) { shown_thing = *t; shown_at = tick; shown_for = TEXT_TICKS; changed++; }
 static void say(const char *s) { snprintf(note, sizeof note, "%s", s); note_until = tick + 110; changed++; }
@@ -633,10 +634,12 @@ static void tap(int x, int y) {                     /* let go without having dra
     else if (page == SETTINGS && lists[SETTINGS].row) { lists[SETTINGS].sel = (y - lists[SETTINGS].top + lists[SETTINGS].scroll) / lists[SETTINGS].row; tap_patch(lists[SETTINGS].sel); }
 }
 
+static bool touch_dropped;                          /* the keyboard was there: what was begun before it is over */
 static void touch(bool held, int x, int y) {
     static bool was, moved;
     static int y0, scroll0, lx, ly;
     int l = list_now();
+    if (touch_dropped) { was = touch_dropped = false; }
     if (held) { lx = x; ly = y; }
     if (held && !was) {
         y0 = y;
@@ -1006,6 +1009,8 @@ uint16_t ui_buttons(uint16_t pad) {
     fresh &= (uint16_t)~swallow;
     if (notebook) return run_notebook(pad);
     if (fmap) return run_fmap(pad);
+    if (!paused && !demo && (store_on() || (!fmap_pause && !(state_waiting && !state_made))) &&
+        store_step(clock_now, farm_frame + 10 >= clock_now, &pad)) return pad;
     if (state_waiting && !state_made) return state_wait();
     if (state_waiting) state_wait();
     if (fmap_pause && clock_now >= fmap_pause) { fmap_pause = 0; pause_dark = 16; pause_game(pause_page); pause_page = CROPS; if (!paused) { pause_dark = 4; gpu_thread_view(0, false, false); }
@@ -1286,7 +1291,9 @@ void ui_frame(int frame, bool held, int x, int y) {
     if (job.step && frame > job.until) { plan.on = false; give_up(job.step == STOW ? T(cant_store_now) : T(swap_failed)); }
     ui_tick();
     finger.held = held; finger.x = x; finger.y = y;
-    if (!notebook && !fmap) { touch(held, x, y); stick_scroll(); }
+    if (keys_frame(held, x, y)) touch_dropped = true;
+    else if (store_on()) { store_touch(held, x, y); touch_dropped = true; }
+    else if (!notebook && !fmap) { touch(held, x, y); stick_scroll(); }
 }
 
 bool ui_played(void) { return now.in_game != 0; }
@@ -1302,7 +1309,7 @@ void ui_meter(const char lines[6][48]) {
 typedef struct { u16 id; u8 w, h, sure; u32 sum; char name[40], text[260]; u16 px[32 * 32]; } Known;
 static Known known[64];
 
-static size_t plain(const u16 *g, int n_g, char *out, size_t n) {       /* the game's letters as text (a new line: \n) */
+size_t ui_plain(const u16 *g, int n_g, char *out, size_t n) {       /* the game's letters as text (a new line: \n) */
     static const struct { u8 code; char ch; } more[] = { { 0x69, '-' }, { 0x6C, '.' }, { 0x8C, ',' }, { 0x8D, '\'' }, { 0x62, '?' }, { 0x63, '!' },
         { 0x66, ':' }, { 0x71, '/' }, { 0x6A, '(' }, { 0x6B, ')' }, { 0x8F, '%' } };
     size_t k = 0;
@@ -1332,7 +1339,7 @@ static size_t plain(const u16 *g, int n_g, char *out, size_t n) {       /* the g
 static void read_text(Known *e) {                   /* its name, a new line, what it is for */
     static u16 g[256];
     static char all[300];
-    if (!art_file(5, e->id * 0x2000u + 0x1800u, g, sizeof g) || !plain(g, 256, all, sizeof all)) { snprintf(e->name, sizeof e->name, "Item %d", e->id); return; }
+    if (!art_file(5, e->id * 0x2000u + 0x1800u, g, sizeof g) || !ui_plain(g, 256, all, sizeof all)) { snprintf(e->name, sizeof e->name, "Item %d", e->id); return; }
     char *line = strchr(all, '\n');
     if (line) {
         *line = 0;
@@ -1393,17 +1400,6 @@ static const Known *about(u16 id) {
 }
 
 /* ------------------------------------------------------------------ the pages */
-#define INK RGB(40, 34, 20)
-#define SOFT RGB(132, 92, 48)
-#define WELL RGB(236, 200, 144)
-#define SHUT RGB(214, 172, 112)
-#define GREEN RGB(60, 130, 40)
-#define RED RGB(206, 40, 24)
-#define PINK RGB(244, 110, 130)
-#define CURSOR RGB(228, 76, 20)
-#define PALE RGB(255, 248, 226)
-#define RIPE RGB(210, 96, 10)
-
 #define MENU_ICON(x, y, u, v) art_icon(x, y, 960, 256, u, v)
 
 static void cursor(int x, int y, int w, int h) { if (paused) draw_frame(x, y, w, h, 2, CURSOR); }
@@ -1428,10 +1424,9 @@ static void header(const Carried *c) {
     bool in_game = c->in_game;
     draw_window(0, 0, 320, H_HEAD);
     if (in_game) {
-        static const struct { s16 x, y; } icon[4] = { { 953, 0 }, { 953, 12 }, { 956, 0 }, { 956, 12 } };
         int season = s16_at(TIME + 2) & 3, hour = s16_at(TIME + 8), minute = s16_at(TIME + 10) / 10 * 10, day = s16_at(TIME + 6);
         char t[40];
-        art_icon(6, 2, icon[season].x, 0, 0, icon[season].y);
+        art_season(6, 2, season);
         const char *week = weekdays[day >= 0 && day < 7 ? day : 0];
         snprintf(t, sizeof t, T(date), s16_at(TIME + 4) + 1, seasons[season], week, s16_at(TIME) + 1);
         art_text(22, 3, 1, LEFT, INK, 0, t);
@@ -1807,7 +1802,7 @@ static void beast_card(u32 rec) {
     const char *kind = beast_kind(rec, &u, &v);
     u16 g[8];
     for (u32 k = 0; k < 8; k++) g[k] = (u16)MEM_R16(rec + 4 + k * 2);
-    if (!plain(g, 8, name, sizeof name)) snprintf(name, sizeof name, T(no_name));
+    if (!ui_plain(g, 8, name, sizeof name)) snprintf(name, sizeof name, T(no_name));
     draw_window(2, H_HEAD + 1, 316, H_PAGE - 2);
     MENU_ICON(8, H_HEAD + 6, u, v);
     art_text(38, H_HEAD + 6, 1, LEFT, INK, 150, name);
@@ -1903,7 +1898,7 @@ static void page_animals(void) {
         char name[24];
         u16 g[8];
         for (u32 k = 0; k < 8; k++) g[k] = (u16)MEM_R16(rec[i] + 4 + k * 2);
-        if (!plain(g, 8, name, sizeof name)) snprintf(name, sizeof name, T(no_name));
+        if (!ui_plain(g, 8, name, sizeof name)) snprintf(name, sizeof name, T(no_name));
         MENU_ICON(8, yy + 6, u, v);
         int w = art_text(40, yy + 4, 1, LEFT, INK, 110, name);
         art_text(46 + w, yy + 4, 1, LEFT, SOFT, 150 - w, kind);
@@ -2157,7 +2152,7 @@ static void page_farm(void) {
     MENU_ICON(10, H_HEAD + 8, 96, 71);
     u16 g[9];
     for (u32 i = 0; i < 9; i++) g[i] = (u16)MEM_R16(FARMER_NAME + i * 2);
-    if (!plain(g, 9, t, sizeof t)) snprintf(t, sizeof t, T(you));
+    if (!ui_plain(g, 9, t, sizeof t)) snprintf(t, sizeof t, T(you));
     art_text(42, H_HEAD + 15, 1, LEFT, INK, 90, t);
     int berries = s16_at(POWER_BERRIES), all = 10 + !!(MEM_R32(BERRY_FLAGS) & 0x200);
     berries = berries < 0 ? 0 : berries > 10 ? 10 : berries;
@@ -2337,6 +2332,7 @@ static void paint(void) {
     int p = page;
     draw_unclip();
     draw_check_start();
+    if (keys_paint()) return;                  /* a name is being typed */
     if (demo) c.in_game = 1;                   /* the demo: the pages as in a game */
     if (!c.in_game && p != SETTINGS) { page_title(); return; }
     art_ground(0, H_HEAD, 320, H_PAGE);
@@ -2411,7 +2407,7 @@ static void painter_main(void *arg) {
     while (!g_cfg.disc_path[0] && !quit) svcSleepThread(50000000);   /* the game looks for its disc first */
     if (!quit) { art_start(); tastes_load(); }
     while (!quit) {
-        bool big = notebook == NB_OPEN || fmap == FM_OPEN;     /* the game's picture is on this screen */
+        bool big = notebook == NB_OPEN || fmap == FM_OPEN || store_big();     /* the game's picture is on this screen */
         if (changed != done && (!big || shot)) {
             done = changed;
             int s = shot;
@@ -2446,6 +2442,7 @@ void ui_start(void) {
     pause_text = T(paused);
     hidSetRepeatParameters(20, 6);
     if (!draw_start()) { LOGE("no system font: the bottom screen stays empty"); return; }
+    g_names_below = 1;                              /* (ui_keys.c) */
     /* core 2, after the sound and the graphics: in the town the game leaves nothing of core 0 */
     painter = threadCreate(painter_main, NULL, 64 * 1024, 0x38, 2, false);
     if (!painter) painter = threadCreate(painter_main, NULL, 64 * 1024, 0x38, 0, false);

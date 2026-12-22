@@ -46,6 +46,10 @@ tabs at the bottom, or press START to pause and flip through them with L and R.
 - **Farm.** Power Berries, stamina and fatigue, money, lumber and the other stocks, the fish in the pond,
   and the coming days: festivals and birthdays. Tap a birthday to open that villager. *Notebook* opens the
   game's original menu.
+- **Chest, cabinet and fridge.** Their menus open on the bottom screen: tap an item, choose how many and
+  move it. The buttons work as before.
+- **Names and birthday.** A touch keyboard when the game asks for a name, and a calendar with its four
+  seasons to pick your birthday.
 - **Options**, behind the gear, also on the title screen (below).
 - **Save states**: four slots in Options > States. A second tap confirms, so nothing is lost by
   accident. Memory card saves stay as they are.
@@ -113,7 +117,7 @@ save ask first and keep a copy of your memory card. Most of them come from
 | Choose what's built | You pick the order with the carpenter |
 | Hire the Sprites | Paid, for a week or 30 days |
 | Clothes shop | Anna sells overalls in 10 colours |
-| Easier fishing | More time to reel in, shorter waits. Off by default |
+| Easier fishing | A sound at the bite, more time to reel in, shorter waits and less junk. Off by default |
 | Whole mine floor | Edges and around the ladder give ore too. Off by default |
 
 </details>

@@ -84,7 +84,7 @@ opt_runthrough_about = Running, cows and sheep don't block you
 opt_bellherd = Bell calls them all
 opt_bellherd_about = All leave the barn, or all go back in
 opt_easyfish = Easier fishing
-opt_easyfish_about = More time to reel in, shorter waits
+opt_easyfish_about = A sound at the bite, more time, less junk
 opt_minedig = Whole mine floor
 opt_minedig_about = Edges and around the ladder give ore too
 opt_nowilddog = No wild dog
@@ -387,6 +387,32 @@ at_night = At night
 at_girls_give = From the girls
 at_homes = At home
 at_top_night = Summit, night
+
+# ------------------------------------------------------------------ The keyboard, while the game asks for a name
+kb_farmer = Your name
+kb_farm = The farm's name
+kb_dog = The dog's name
+kb_horse = The horse's name
+kb_baby = The baby's name
+kb_animal = The animal's name
+kb_space = Space
+kb_suggest = Suggest
+kb_done = Done
+kb_right = Is this name right?
+kb_yes = Yes
+kb_no = No
+kb_birthday = Your birthday
+kb_date = Day %d of %s
+kb_dateright = Is this right?
+
+# ------------------------------------------------------------------ Buttons under the chest, cabinet and fridge menu: only A to Z and a to z, 8 at most
+st_leave = Leave
+st_back = Back
+st_tidy = Tidy
+st_look = Look
+st_less = Less
+st_more = More
+st_put = Move
 
 # ------------------------------------------------------------------ The speed meter (Options > System)
 meter_speed = Speed: %.0f%%  (%.1f fps)

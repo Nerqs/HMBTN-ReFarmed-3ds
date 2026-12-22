@@ -21,6 +21,8 @@
 int opt_renderer = 1;
 const char *volatile pause_text = "Pause";
 const char *volatile below_button;                     /* a button in the corner of the game's picture below (ui.c) */
+const char *volatile below_row[4];                     /* ... and a row of them under it (ui_store.c) */
+volatile int below_down;                                /* lines all that is moved down by */
 volatile u32 hw_changes;                 /* vertices drawn into the picture, uploads to it */
 volatile u32 hw_draws, hw_decodes, hw_readbacks, hw_wait;
 volatile float hw_gpu_ms;
@@ -774,7 +776,9 @@ static void pause_label(Tex *t) {
     letters(t, s, x, y, 16);
 }
 
-/* the game's letters, size points wide (and half again as high); a to z and A to Z only */
+/* the game's letters, size points wide (and half again as high); a to z and A to Z only.  Sharp only at
+ * 8 or 16 on whole points: at others some of a letter's lines are twice as thick, and where a point's
+ * middle falls between two dots of the font the chip may take either, also the next letter's */
 static void letters(Tex *t, const char *s, float x, float y, float size) {
     flush_batch();
     set_env(1, 1);
@@ -979,7 +983,7 @@ void gpu_pica_frame(const GpuDisplay *d, bool show) {
     if (on) touch(d->vram_x, d->vram_y, d->vram_x + d->width, d->vram_y + d->height, false);
     float y0 = (float)d->vram_y, lines = d->height > 240 ? 240 : (float)d->height, top = (float)((240 - (int)lines) / 2);
     bool full = big && buf_wide[d->vram_y >= 240];
-    reserve_vtx(6 * 48);                             /* the screens, the pause label and the button below */
+    reserve_vtx(14 * 48);                            /* the screens, the pause label and the buttons below */
     Tex *label = view_dark >= 16 ? label_tex() : NULL;
     if (hold_new && hold_rt) {
         onto(hold_rt, &proj_hold);
@@ -1007,13 +1011,30 @@ void gpu_pica_frame(const GpuDisplay *d, bool show) {
     if (view_below) {                                /* the game's own menu, on the bottom screen */
         onto(bottom_rt, &proj_bottom);
         quad(0, 0, 320, 240, 0, 0, 0, 0, 0, 0, 0);
-        if (on && big) whole(&wide_tex, 0, top, 320, top + lines, 40, y0, 360, y0 + (float)d->height);
+        float down = (float)below_down, end = y0 + (float)d->height;
+        if (on && big) whole(&wide_tex, 0, top + down, 320, top + lines, 40, y0, 360, end - down);
+        if (on && big && down > 0) {                 /* above it the pattern goes on: it is the same 48 lines down and 48 dots right, */
+            whole(&wide_tex, 0, top, 272, top + down, 88, end - down, 360, end);        /* and 96 dots on: 240 down is the 48 */
+            whole(&wide_tex, 272, top, 320, top + down, 264, end - down, 312, end);
+        }
         const char *b = below_button;
         if (b && label) {                            /* at 216,4 98x30, where ui.c looks for the finger */
             flush_batch();
             set_env(0, 0);
             window(216, 4, 98, 30);
             letters(label, b, 265 - (float)strlen(b) * 6, 10, 12);
+        }
+        const char *r[4];
+        int n = 0;
+        while (n < 4 && (r[n] = below_row[n])) n++;
+        for (int i = 0; i < n && label; i++) {       /* 3 or 4 of the same width, the first and the last at the window's edges */
+            float gap = n > 1 ? 6 / (float)(n - 1) : 0, w = (W_BELOW - gap * (float)(n - 1)) / (float)n, x = X_BELOW + (w + gap) * (float)i;
+            int len = (int)strlen(r[i]);
+            if (len > 8) len = 8;
+            flush_batch();
+            set_env(0, 0);
+            window(x, Y_BELOW + down, w, H_BELOW);
+            letters(label, r[i], floorf(x + w / 2) - (float)len * 4, Y_BELOW + down + 9, 8);
         }
     }
     flush_batch();

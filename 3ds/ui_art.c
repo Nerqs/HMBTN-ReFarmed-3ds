@@ -150,6 +150,11 @@ void art_icon(int x, int y, int page_x, int page_y, int u, int v) {
     }
 }
 
+void art_season(int x, int y, int season) {
+    static const struct { s16 x, y; } at[4] = { { 953, 0 }, { 953, 12 }, { 956, 0 }, { 956, 12 } };
+    art_icon(x, y, at[season & 3].x, 0, 0, at[season & 3].y);
+}
+
 /* the menus' ground: hens and hats */
 void art_ground(int x0, int y0, int w, int h) {
     static const struct { u8 u, v; u16 cy; } tile[4] = { { 20, 61, 152 }, { 68, 60, 131 }, { 92, 59, 131 }, { 44, 62, 152 } };
@@ -188,6 +193,15 @@ static int letter(u32 code, int *mark) {
     if (code >= '0' && code <= '9') return 0x40 + (int)code - '0';
     for (u32 i = 0; i < sizeof signs / sizeof *signs; i++) if ((u32)(u8)signs[i].ch == code) return signs[i].g;
     return -1;
+}
+
+void art_sign(int x, int y, int scale, u16 colour, int g) {
+    if (!art_ready || g < 0 || g >= 160) return;
+    for (int j = 0; j < 12 * scale; j++)
+        for (int k = 0; k < 8 * scale; k++) {
+            int d = letter_dot(g, k / scale, j / scale);
+            if (d) draw_blend(x + k, y + j, colour, d);
+        }
 }
 
 /* the columns a letter uses (they are drawn close together, not 8 apart) */

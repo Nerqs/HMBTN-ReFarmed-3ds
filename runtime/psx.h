@@ -128,6 +128,17 @@ void memcard_touch(void);           /* the card's contents were read or written 
 bool bios_card_files_open(void);    /* a file on a memory card is open */
 #define PORT_TEXT_ADDR 0x1F000400u
 extern uint16_t g_port_text[128];  /* text made by the port, read by the game at 9F000400 */
+/* the naming screen for a keyboard of the platform's (names.c), all on the game's thread */
+#define NAME_SPACE 0x0FFD
+enum { NAME_ERASE = 0x8000, NAME_DONE, NAME_SUGGEST, NAME_OK, NAME_AGAIN, NAME_SEASON = 0x8010, NAME_DAY = 0x8020 };    /* + 0-3, + 0-29 */
+int names_shown(uint16_t name[9], int *what);   /* 0 not there, 1 typing, 2 "is this right?"; what: farmer, farm, dog, horse, baby, animal */
+void names_touch(int key);            /* a glyph, or one of the above: done as soon as the screen minds the buttons */
+int names_letter(const char *utf8); /* a letter's glyph, -1 none */
+#define NAME_SIGNS 28
+int names_sign(int i);              /* the signs of the screen's second page: a glyph */
+int names_date(int *season, int *day);  /* the birthday: 0 not there, 1 the season, 2 the day, 3 "is this right?"; day 0-29, -1 none yet */
+bool names_yes(bool date);          /* where the question's cursor is */
+bool names_minding(void);           /* the screen minds the buttons now */
 bool memcard_busy(void);           /* a save/load screen is waiting for the card (fastcard) */
 bool quick_loading(bool black);    /* "Now Loading" or a black loading pause (fastload) */
 void quick_hold_music(bool hold);  /* the music sequencer waits (a loading pause run at full speed) */
@@ -326,7 +337,7 @@ typedef struct {
     int  abswap;                /* 3DS: A does what Cross does and B what Circle does, not by position */
     int  giftback;              /* a gift worth no friendship is not taken (giftback.c) */
     int  soundboost;            /* 3DS: the sound louder, 1 = as the game makes it, up to 4 times (3ds/audio_3ds.c) */
-    int  easyfish;              /* fishing: a longer moment to reel in a bite, shorter waits (fixes.c) */
+    int  easyfish;              /* fishing: a sound at the bite, a longer moment to reel in, shorter waits, half the junk (fixes.c) */
     int  minedig;               /* the mine's edges and the squares around the way down can give ore (fixes.c) */
     int  tvmark;                /* a TV over the TV on Saturdays until TV Shopping is watched (marks.c) */
     int  mailmark;              /* an envelope over the mailbox while a letter waits (marks.c) */

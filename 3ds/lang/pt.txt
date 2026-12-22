@@ -76,7 +76,7 @@ opt_runthrough_about = Correndo, vacas e ovelhas não bloqueiam
 opt_bellherd = Sino chama todos
 opt_bellherd_about = Todos saem do celeiro, ou voltam para ele
 opt_easyfish = Pesca mais fácil
-opt_easyfish_about = Mais tempo para puxar e menos espera
+opt_easyfish_about = Som ao fisgar, mais tempo e menos lixo
 opt_minedig = Mina inteira
 opt_minedig_about = Beiradas e perto da escada também dão minério
 opt_nowilddog = Sem cão selvagem
@@ -376,6 +376,32 @@ at_night = À noite
 at_girls_give = As garotas dão
 at_homes = Nas casas
 at_top_night = Topo, à noite
+
+# ------------------------------------------------------------------ O teclado, quando o jogo pede um nome
+kb_farmer = Seu nome
+kb_farm = Nome da fazenda
+kb_dog = Nome do cachorro
+kb_horse = Nome do cavalo
+kb_baby = Nome do bebê
+kb_animal = Nome do animal
+kb_space = Espaço
+kb_suggest = Sugerir
+kb_done = Pronto
+kb_right = Este nome está certo?
+kb_yes = Sim
+kb_no = Não
+kb_birthday = Seu aniversário
+kb_date = %d de %s
+kb_dateright = Está certo?
+
+# ------------------------------------------------------------------ Botões sob o menu do baú, do armário e da geladeira: só letras sem acento, até 8
+st_leave = Sair
+st_back = Voltar
+st_tidy = Arrumar
+st_look = Ver
+st_less = Menos
+st_more = Mais
+st_put = Mover
 
 # ------------------------------------------------------------------ O medidor de velocidade (Opções > Sistema)
 meter_speed = Velocidade: %.0f%%  (%.1f fps)

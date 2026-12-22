@@ -454,6 +454,14 @@ ENTRY_HOOKS[0x80014FAC] = 'stamina_window(c);'
 # and 800231AC (who called tells what is named) and reads its buttons in 80023DBC.
 ENTRY_HOOKS.update({a: 'names_open(c);' for a in (0x80023130, 0x80023170, 0x800231AC)})
 ENTRY_HOOKS[0x80023DBC] = 'names_buttons(c);'
+ENTRY_HOOKS[0x80024030] = 'names_question(c);'
+# ... and the new game's birthday screen after it (80023030 opens it, 80023060 runs it): its buttons
+# and its question. With both on another screen (g_names_below, the 3DS) what their code draws here
+# (80023060..80024500: the shade over the scene, windows, texts, icons, cursors) is left out.
+ENTRY_HOOKS[0x80023600] = 'names_date_buttons(c);'
+ENTRY_HOOKS[0x80023910] = 'names_date_question(c);'
+ENTRY_HOOKS[0x80022738] = 'if (names_stays(R[31])) return;'   # and the question's window stays open
+ENTRY_HOOKS.update({a: 'if (names_unseen(R[31])) return;' for a in (0x80015114, 0x80022580, 0x80017B3C, 0x80024A10, 0x8001AAF4, 0x800248B0)})
 ENTRY_HOOKS[0x80019070] = 'if (ja_glyph(c)) return; HUD_BEGIN(); stamina_glyph_seen(c); friends_glyph_seen(c); hud_fade(c, 36);'   # 80019070 is a HUD builder too (keep its tag)
 # The clock (and the stamina) see-through while the farmer is behind them (runtime/fixes.c): the
 # window builders' semi-transparency flag on the stack (background +40, border lines +28, corner
@@ -647,7 +655,8 @@ MODULE_ENTRY_HOOKS = {'saveload': {0x80136990: 'if (memcard_slot_auto()) { R[2] 
                                    # ... and the building picked at the carpenter's (runtime/buildorder.c)
                                    0x80134C48: 'gh_card_save(); build_card_save(); fridge_card_save();',
                                    0x80135380: 'gh_card_load(); build_card_load(); fridge_card_load();'},
-                      'GF_TITLE': {0x800B944C: 'g_menu_tile = 320; g_title_draws++;', 0x800B9324: 'g_menu_tile = -1; g_title_draws++;'},
+                      'GF_TITLE': {0x800B944C: 'g_menu_tile = 320; g_title_draws++;', 0x800B9324: 'g_menu_tile = -1; g_title_draws++;',
+                                   0x800BA130: 'if (g_names_below) return;'},
                       # the player's drawing routine (a0 = its position): a second farmer is drawn
                       # by it first (runtime/p2.c)
                       # and its turn is taken once more by a second farmer after the player's;
@@ -718,8 +727,11 @@ MODULE_SITE_HOOKS['GF_FARM'].update({
 # (8010DE68, v1 at 8010DF10: s0 one was given today, s1 the sprite, s4 the item)
 MODULE_SITE_HOOKS['GF_FARM'].update({0x800E8CE4: 'gift_liked();', 0x8010DF10: 'R[3] = gift_sprite(R[3], R[16] != 0, R[17], (int16_t)R[20]);'})
 # Easier fishing (easyfish, runtime/fixes.c): 80120358 stores the moment to reel in a bite (801203D4)
-# and loads the countdown to the next roll (801203E0, v0)
-MODULE_SITE_HOOKS['GF_FARM'].update({0x801203D4: 'fish_window(c);', 0x801203E0: 'R[2] = fish_wait(R[2]);'})
+# and loads the countdown to the next roll (801203E0, v0); a bite (its state stored at 801201B8); the
+# catch (80120414) looks at an item of its table (80120544) and returns it (801205E8, v0)
+MODULE_SITE_HOOKS['GF_FARM'].update({0x801203D4: 'fish_window(c);', 0x801203E0: 'R[2] = fish_wait(R[2]);',
+                                     0x801201B8: 'fish_bite(c);', 0x80120544: 'fish_item(c);',
+                                     0x801205E8: 'R[2] = fish_caught(R[2]);'})
 # The whole mine floor digs (minedig, runtime/fixes.c): a dig (80113310) with t0 = x and a1 = y
 # (801133CC), and its roll for the way down (v0 at 8011353C)
 MODULE_SITE_HOOKS['GF_FARM'].update({0x801133CC: 'mine_dig_spot(c);', 0x8011353C: 'R[2] = mine_ladder_roll(R[2]);'})
@@ -737,7 +749,7 @@ MODULE_SITE_HOOKS['GF_FARM'][0x800FA1B8] = 'birthday_marks(c);'
 MODULE_SITE_HOOKS['GF_FARM'].update({0x80107EF4: 'g_above_call = 1;', 0x80107EF8: 'g_above_call = 0;',
                                      0x800CA344: 'g_above_call = 1;', 0x800CA348: 'g_above_call = 0;',
                                      0x800D0100: 'g_above_call = 1;', 0x800D0104: 'g_above_call = 0;'})
-ENTRY_HOOKS[0x8002261C] = 'birthday_text_asked(c);'
+ENTRY_HOOKS[0x8002261C] = 'birthday_text_asked(c); names_text(c);'
 MODULE_ENTRY_HOOKS['GF_FARM'][0x8010E6E8] = 'sprite_menu(c);'
 MODULE_ENTRY_HOOKS['GF_FARM'][0x8010CB6C] = 'sprite_night(c);'   # each sprite's night
 MODULE_ENTRY_HOOKS['GF_FARM'][0x8010CD80] = 'sprite_update(c);'  # each sprite's frame
@@ -746,7 +758,8 @@ MODULE_ENTRY_HOOKS['GF_FARM'][0x80110658] = 'if (sprite_pick_bed(c)) return;'  #
 MODULE_ENTRY_HOOKS['GF_FARM'][0x801103E8] = 'sprite_face_bed(c);'  # a sprite waters the bed ahead ...
 MODULE_ENTRY_HOOKS['GF_FARM'][0x8011031C] = 'sprite_face_bed(c);'  # ... or harvests it: facing it
 SITE_HOOKS[0x80022A94] = 'sprite_text_loaded(); build_text_loaded(); birthday_text_loaded(); outfit_text_loaded(); gift_text_loaded(); fridge_text_loaded(); shipbin_text_loaded();'
-ENTRY_HOOKS[0x80022B98] = 'sprite_text_tick(c); outfit_text_tick(c);'
+ENTRY_HOOKS[0x80022B98] = 'sprite_text_tick(c); outfit_text_tick(c); names_hold(c);'
+SITE_HOOKS[0x80022D44] = 'names_held();'
 SITE_HOOKS[0x80022CDC] = 'sprite_menu_answered(c, R[4]); build_menu_answered(R[4]); outfit_menu_answered(c, R[4]);'   # a menu's answer, just stored at gp+836
 # The carpenter's building order (buildorder, runtime/buildorder.c; site hooks run after their
 # instruction): the offer's next state stored (801182EC), the building paid for (801185E4) and the
