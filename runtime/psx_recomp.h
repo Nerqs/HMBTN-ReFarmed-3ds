@@ -475,21 +475,26 @@ uint32_t p2_x_target(uint32_t kind);
 void trace_func(CPU *c, uint32_t addr);
 
 /* What the 3DS does without running the game's code turn by turn, with the same result: waits
- * (sched.c, sio.c). Elsewhere that code runs as it is. */
+ * (sched.c, sio.c), and the polygons of a model (gte.c). Elsewhere that code runs as it is. */
 #ifdef __3DS__
 void sio_poll_skip(CPU *c, uint32_t addr, uint32_t mask, uint32_t turn);
 void timer2_wait_skip(CPU *c);
 void timer2_ack_skip(CPU *c);
 void vsync_wait_skip(CPU *c);
+void model_run(CPU *c, int kind);
 #define SIO_SKIP(c, addr, mask) sio_poll_skip(c, addr, mask, CYC(9))
 #define TIMER2_SKIP(c) timer2_wait_skip(c)
 #define ACK_SKIP(c) timer2_ack_skip(c)
 #define VSYNC_SKIP(c) vsync_wait_skip(c)
+#define MODEL_RUN(kind, hdr) do { \
+    if ((int32_t)c->r[22] > 0 && (MEM_R32(c->r[18]) & 0xFDFF0000u) == (hdr)) model_run(c, kind); \
+} while (0)
 #else
 #define SIO_SKIP(c, addr, mask) ((void)0)
 #define TIMER2_SKIP(c) ((void)0)
 #define ACK_SKIP(c) ((void)0)
 #define VSYNC_SKIP(c) ((void)0)
+#define MODEL_RUN(kind, hdr) ((void)0)
 #endif
 
 #define EVCHK() do { if (UNLIKELY(c->cycles >= c->next_event)) events_run(c); } while (0)

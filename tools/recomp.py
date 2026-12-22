@@ -489,9 +489,12 @@ SITE_HOOKS[0x800473E8] = 'SIO_SKIP(c, R[3] + 4u, 0x2u);'
 # ... and its loops that call 80048190 until root counter 2 has gone far enough (runtime/sched.c)
 ENTRY_HOOKS[0x80048190] = ('if (R[31] == 0x80047044u || R[31] == 0x80047348u || R[31] == 0x800476ACu) '
                           'TIMER2_SKIP(c);')
-# Run before the instruction at a label, the cycles so far counted:
-LABEL_HOOKS = {}
-LABEL_HOOKS[0x800475F0] = 'ACK_SKIP(c);'      # the pad's wait for a byte's acknowledge (runtime/sched.c) ...
+# Run before the instruction at a label, the cycles so far counted: the tops of the eight loops of
+# 8001C37C, which draws a model's polygons one kind after another (runtime/gte.c model_run) ...
+LABEL_HOOKS = {a: 'MODEL_RUN(%d, 0x%02X010000u);' % (k, h) for k, (a, h) in enumerate((
+    (0x8001C3E4, 0x21), (0x8001C560, 0x31), (0x8001C6F4, 0x25), (0x8001C88C, 0x35),
+    (0x8001CA3C, 0x29), (0x8001CC00, 0x39), (0x8001CDE8, 0x2D), (0x8001CFD4, 0x3D)))}
+LABEL_HOOKS[0x800475F0] = 'ACK_SKIP(c);'      # ... the pad's wait for a byte's acknowledge (runtime/sched.c) ...
 LABEL_HOOKS[0x80032D24] = 'VSYNC_SKIP(c);'    # ... and VSync's for the next VBlank
 TAG_STORES_IN = {0x80016280, 0x800165D8, 0x80016C08, 0x800D7144, *HUD_BUILDERS}
 # Functions whose cost stays at the console's speed under the overclock (CYC): the libetc

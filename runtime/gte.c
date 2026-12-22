@@ -399,55 +399,101 @@ static inline int64_t four_fifths(int64_t x)
 }
 
 /* The sign of the triangle's area from its precise corners: -1, 0, 1. */
-static inline int precise_sign(void)
+static inline int precise_sign(float x0, float y0, float x1, float y1, float x2, float y2)
 {
 #ifdef __3DS__      /* single precision, where that leaves no doubt */
-    const float f = (pg[1].x - pg[0].x) * (pg[2].y - pg[0].y) - (pg[2].x - pg[0].x) * (pg[1].y - pg[0].y);
+    const float f = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
     if (f > 8.0f)
         return 1;
     if (f < -8.0f)
         return -1;
 #endif
-    const double a = (double)pg[0].x * pg[1].y + (double)pg[1].x * pg[2].y + (double)pg[2].x * pg[0].y
-                   - (double)pg[0].x * pg[2].y - (double)pg[1].x * pg[0].y - (double)pg[2].x * pg[1].y;
+    const double a = (double)x0 * y1 + (double)x1 * y2 + (double)x2 * y0
+                   - (double)x0 * y2 - (double)x1 * y0 - (double)x2 * y1;
     return a > 0.0 ? 1 : a < 0.0 ? -1 : 0;
 }
 
-/* One RTPS step on vector vec; depth cueing (MAC0/IR0) only when depth_cue is set. */
-static void rtp_vertex(const int16_t vec[3], int shift, int lm, int depth_cue)
+/* The projections already made. A projection depends only on the vector, sf, lm and the registers it
+ * reads -- RT, TR, H, OFX, OFY -- and on the settings (widescreen, PGXP). What it leaves is kept per
+ * vector and given back when the same vector is projected again with the same registers: the game
+ * projects a corner once for each polygon of the model that shares it. rc_ctx holds those registers
+ * as the commands found them; when they change, rc_gen moves on and the older entries no longer
+ * match. The depth cueing (MAC0/IR0) is worked out each time. The entry's first 32 bytes (a cache
+ * line of the ARM11) are what a culled polygon needs. */
+typedef struct {
+    int16_t  m[9];
+    uint16_t h;
+    int32_t  tr[3], ofx, ofy, wn, wd, pgxp;
+} RtpCtx;
+typedef struct {
+    uint32_t k0, k1, gen;            /* x | y << 16; z | sf << 16 | lm << 17; rc_gen */
+    int16_t  sx, sy;
+    uint32_t flag;                   /* ... | 1: the PGXP position is known (FLAG's bits are 12 up) */
+    float    px, py;
+    uint16_t sz;
+    int16_t  ir3;
+    float    pw;
+    uint32_t q;                      /* the quotient */
+    int32_t  mac[3];
+    int16_t  ir1, ir2;
+    uint32_t pad[2];
+} RtpEntry;
+#define RC_BITS 10
+#ifdef __GNUC__
+__attribute__((aligned(32)))
+#endif
+static RtpEntry rc_tab[1u << RC_BITS];
+static RtpCtx rc_ctx;
+static uint32_t rc_gen;              /* 0: no entry matches */
+static uint32_t rc_genh;             /* its part of the hash */
+#define RC_SLOT(k0, k1) ((((k0) * 0x9E3779B1u) ^ ((k1) * 0x85EBCA77u) ^ rc_genh) >> (32 - RC_BITS))
+#ifdef __3DS__
+#define PGXP_ON g_pgxp
+#else
+#define PGXP_ON 1
+#endif
+
+/* The projection (one RTPS step without the depth cueing) of a vector into *e, all but its keys;
+ * nothing of the GTE's state changes. */
+static void rtp_make(RtpEntry *e, int vx, int vy, int vz, int shift, int lm)
 {
+    const uint32_t f0 = g.flag;      /* (mat_row and the limiters set g.flag: put back below) */
+    const int16_t vec[3] = { (int16_t)vx, (int16_t)vy, (int16_t)vz };
     int64_t acc[3];
+    g.flag = 0;
     for (int r = 0; r < 3; r++) {
         acc[r] = mat_row(r + 1, (int64_t)g.tr[r] * 0x1000, g.rt.m[r], vec);
-        g.mac[r + 1] = (int32_t)(acc[r] >> shift);
+        e->mac[r] = (int32_t)(acc[r] >> shift);
     }
 
     /* IR1/IR2 saturate normally. IR3 is stored per lm, but FLAG.22 is decided
      * from the unshifted MAC3 SAR 12 against -8000h..7FFFh (as if lm=0). */
-    g.ir[1] = sat_ir(1, g.mac[1], lm);
-    g.ir[2] = sat_ir(2, g.mac[2], lm);
+    e->ir1 = sat_ir(1, e->mac[0], lm);
+    e->ir2 = sat_ir(2, e->mac[1], lm);
     {
         const int64_t z12 = acc[2] >> 12;
         const int32_t lo = lm ? 0 : -0x8000;
-        const int32_t m3 = g.mac[3];
+        const int32_t m3 = e->mac[2];
         if (z12 < -0x8000 || z12 > 0x7FFF)
             g.flag |= FLAG_IR(3);
-        g.ir[3] = (int16_t)(m3 < lo ? lo : (m3 > 0x7FFF ? 0x7FFF : m3));
+        e->ir3 = (int16_t)(m3 < lo ? lo : (m3 > 0x7FFF ? 0x7FFF : m3));
     }
 
     /* SZ3 = MAC3 SAR ((1-sf)*12), taken from the full accumulator. */
-    push_sz(sat_z(acc[2] >> 12));
+    e->sz = sat_z(acc[2] >> 12);
 
-    const int64_t q = unr_divide(g.h, g.sz[3]);
-    int64_t ix = (int64_t)g.ir[1] * q;
+    const int64_t q = unr_divide(g.h, e->sz);
+    e->q = (uint32_t)q;
+    int64_t ix = (int64_t)e->ir1 * q;
     if (ws_num == 4 && ws_den == 5)     /* (5:3 pictures) the same without a 64-bit division: |ix| < 2^32 */
         ix = four_fifths(ix);
     else if (ws_num != ws_den)
         ix = ix * ws_num / ws_den;
     const int64_t sx = mac0_check((int64_t)g.ofx + ix);
-    const int64_t sy = mac0_check((int64_t)g.ofy + (int64_t)g.ir[2] * q);
-    push_sxy(sat_screen(sx >> 16, FLAG_SX), sat_screen(sy >> 16, FLAG_SY));
-    rtp_count++;
+    const int64_t sy = mac0_check((int64_t)g.ofy + (int64_t)e->ir2 * q);
+    e->sx = sat_screen(sx >> 16, FLAG_SX);
+    e->sy = sat_screen(sy >> 16, FLAG_SY);
+    uint32_t ok = 0;
 
 #ifdef __3DS__      /* the same in single precision, from the terms with 8 bits below the point */
     if (g_pgxp && shift == 12 && acc[2] > 0 && acc[2] < (INT64_C(1) << 34) && llabs(acc[0]) < (INT64_C(1) << 34) && llabs(acc[1]) < (INT64_C(1) << 34)) {
@@ -456,11 +502,11 @@ static void rtp_vertex(const int16_t vec[3], int shift, int lm, int depth_cue)
             const float k = (float)g.h / (z * 256.0f);
             const float px = (float)g.ofx * (1.0f / 65536.0f) + (float)(int32_t)(acc[0] >> 4) * k * (float)ws_num / (float)ws_den;
             const float py = (float)g.ofy * (1.0f / 65536.0f) + (float)(int32_t)(acc[1] >> 4) * k;
-            if (fabsf(px - (float)g.sxy[2][0]) < 2.0f && fabsf(py - (float)g.sxy[2][1]) < 2.0f) {
-                pg[2].x = px;
-                pg[2].y = py;
-                pg[2].w = z;
-                pg[2].ok = 1;
+            if (fabsf(px - (float)e->sx) < 2.0f && fabsf(py - (float)e->sy) < 2.0f) {
+                e->px = px;
+                e->py = py;
+                e->pw = z;
+                ok = 1;
             }
         }
     }
@@ -471,18 +517,76 @@ static void rtp_vertex(const int16_t vec[3], int shift, int lm, int depth_cue)
         if (z > 0.0 && g.h < 2.0 * z) {
             const double px = g.ofx / 65536.0 + (double)acc[0] / (double)(1 << shift) * g.h / z * ws_num / ws_den;
             const double py = g.ofy / 65536.0 + (double)acc[1] / (double)(1 << shift) * g.h / z;
-            if (fabs(px - g.sxy[2][0]) < 2.0 && fabs(py - g.sxy[2][1]) < 2.0) {
-                pg[2].x = (float)px;
-                pg[2].y = (float)py;
-                pg[2].w = (float)z;
-                pg[2].ok = 1;
+            if (fabs(px - e->sx) < 2.0 && fabs(py - e->sy) < 2.0) {
+                e->px = (float)px;
+                e->py = (float)py;
+                e->pw = (float)z;
+                ok = 1;
             }
         }
     }
 #endif
+    e->flag = g.flag | ok;
+    g.flag = f0;
+}
+
+/* at each RTPS / RTPT: the registers a projection reads, as they are now */
+static void rc_check(void)
+{
+    const int16_t *m = &g.rt.m[0][0];
+    int same = rc_gen != 0;
+    for (int k = 0; same && k < 9; k++)
+        same = m[k] == rc_ctx.m[k];
+    if (same && g.tr[0] == rc_ctx.tr[0] && g.tr[1] == rc_ctx.tr[1] && g.tr[2] == rc_ctx.tr[2] &&
+        g.h == rc_ctx.h && g.ofx == rc_ctx.ofx && g.ofy == rc_ctx.ofy &&
+        ws_num == rc_ctx.wn && ws_den == rc_ctx.wd && PGXP_ON == rc_ctx.pgxp)
+        return;
+    memcpy(rc_ctx.m, m, sizeof rc_ctx.m);
+    memcpy(rc_ctx.tr, g.tr, sizeof rc_ctx.tr);
+    rc_ctx.h = g.h;
+    rc_ctx.ofx = g.ofx;
+    rc_ctx.ofy = g.ofy;
+    rc_ctx.wn = ws_num;
+    rc_ctx.wd = ws_den;
+    rc_ctx.pgxp = PGXP_ON;
+    if (++rc_gen == 0) {             /* (wrapped: the old entries go) */
+        memset(rc_tab, 0, sizeof rc_tab);
+        rc_gen = 1;
+    }
+    rc_genh = rc_gen * 0xC2B2AE3Du;
+}
+
+/* One RTPS step on vector vec; depth cueing (MAC0/IR0) only when depth_cue is set. */
+static void rtp_vertex(const int16_t vec[3], int shift, int lm, int depth_cue)
+{
+    const uint32_t k0 = (uint32_t)(uint16_t)vec[0] | (uint32_t)(uint16_t)vec[1] << 16;
+    const uint32_t k1 = (uint32_t)(uint16_t)vec[2] | (uint32_t)(shift != 0) << 16 | (uint32_t)(lm != 0) << 17;
+    RtpEntry *e = &rc_tab[RC_SLOT(k0, k1)];
+    if (e->gen != rc_gen || e->k0 != k0 || e->k1 != k1) {
+        rtp_make(e, vec[0], vec[1], vec[2], shift, lm);
+        e->k0 = k0;
+        e->k1 = k1;
+        e->gen = rc_gen;
+    }
+    g.mac[1] = e->mac[0];
+    g.mac[2] = e->mac[1];
+    g.mac[3] = e->mac[2];
+    g.ir[1] = e->ir1;
+    g.ir[2] = e->ir2;
+    g.ir[3] = e->ir3;
+    push_sz(e->sz);
+    push_sxy(e->sx, e->sy);
+    if (e->flag & 1u) {
+        pg[2].x = e->px;
+        pg[2].y = e->py;
+        pg[2].w = e->pw;
+        pg[2].ok = 1;
+    }
+    g.flag |= e->flag & ~1u;
+    rtp_count++;
 
     if (depth_cue) {
-        const int64_t dq = mac0_check((int64_t)g.dqb + (int64_t)g.dqa * q);
+        const int64_t dq = mac0_check((int64_t)g.dqb + (int64_t)g.dqa * e->q);
         g.mac[0] = (int32_t)dq;
         g.ir[0] = sat_ir0(dq >> 12);
     }
@@ -490,11 +594,13 @@ static void rtp_vertex(const int16_t vec[3], int shift, int lm, int depth_cue)
 
 static void cmd_rtps(int shift, int lm)
 {
+    rc_check();
     rtp_vertex(g.v[0], shift, lm, 1);
 }
 
 static void cmd_rtpt(int shift, int lm)
 {
+    rc_check();
     rtp_vertex(g.v[0], shift, lm, 0);
     rtp_vertex(g.v[1], shift, lm, 0);
     rtp_vertex(g.v[2], shift, lm, 1);   /* MAC0/IR0 come from the last vertex only */
@@ -511,7 +617,7 @@ static void cmd_nclip(void)
      * seen nearly edge-on (table legs, lamp bases) lose a side and leave a hole once the corners
      * are precise; take the sign from the precise corners when it differs (MAC0 = -1, 0 or 1). */
     if (precise_cull && pg[0].ok && pg[1].ok && pg[2].ok) {
-        const int a = precise_sign();
+        const int a = precise_sign(pg[0].x, pg[0].y, pg[1].x, pg[1].y, pg[2].x, pg[2].y);
         if ((a > 0) != (v > 0) || (a < 0) != (v < 0))
             g.mac[0] = a;
     }
@@ -1092,3 +1198,376 @@ void gte_machine(MachineAdd add) {
     add("gte_pgxp", pg, sizeof pg);
     add("gte_rtp", &rtp_count, sizeof rtp_count);
 }
+
+#ifdef __3DS__
+/* ------------------------------------------------------------------------- */
+/* The game's model loop                                                      */
+/* ------------------------------------------------------------------------- */
+/*
+ * 8001C37C draws one object of a model: eight loops in a row, one a kind of polygon (21 31 25 35
+ * 29 39 2D 3D), each with the same steps -- RTPT, NCLIP, the packet's words, the screen test
+ * (8001D21C / 8001D2D8), the fourth corner's RTPS, AVSZ, the ordering table. model_run does the polygons of one kind from the top of its loop
+ * (tools/recomp.py LABEL_HOOKS) natively, as many as fit before the next event, and leaves what
+ * the recompiled loop would leave: the registers that live across the loop's top (s0 the next
+ * packet, s2 the next polygon, s6 how many are left), the cycles (each block's own rounding), RAM
+ * word for word, the PGXP words, and the GTE's whole state. The loop itself then goes on from
+ * there: it does the polygon an event may fall in (so events and interrupts come at the same
+ * cycle, with the same state, as ever), and the end of the kind.
+ * Anything out of the ordinary (pointers outside RAM, tracing) is left to it as well.
+ */
+#include "psx_recomp.h"
+
+typedef struct {
+    uint8_t code, tag, prim, pkt;        /* GP0 code, packet length, bytes of the polygon / packet */
+    uint8_t vi;                          /* the first corner's index (2 bytes each) */
+    uint8_t xy[4];                       /* the corners' places in the packet (xy[3] 0: a triangle) */
+    uint8_t a[2][2], b[2], d[2], e[4][2];/* words copied (packet, polygon) after RTPT, NCLIP, RTPS, AVSZ */
+    uint8_t code_at;                     /* when the code byte is written: 0 AVSZ, 1 NCLIP, 2 RTPS */
+    uint8_t ca, cb, cd, cf;              /* cycles: to the RTPT's test, NCLIP's, the RTPS's, after AVSZ */
+    uint8_t mid;                         /* the 35 kind's own split of the last blocks */
+} MlKind;
+static const MlKind ml_kind[8] = {
+    { 0x20, 0x04, 16, 20,  8, { 8, 12, 16,  0 }, { {4,4},   {0,0}   }, {0,0},   {0,0},   { {0,0} },                          1,  96, 22,  0, 11, 0 },
+    { 0x30, 0x06, 24, 28, 16, { 8, 16, 24,  0 }, { {4,4},   {12,8}  }, {20,12}, {0,0},   { {0,0} },                          0, 103, 25,  0, 15, 0 },
+    { 0x24, 0x07, 28, 32, 20, { 8, 16, 24,  0 }, { {12,4},  {20,8}  }, {28,12}, {0,0},   { {4,16} },                         0, 103, 25,  0, 20, 0 },
+    { 0x34, 0x09, 36, 40, 28, { 8, 20, 32,  0 }, { {4,16},  {16,20} }, {28,24}, {0,0},   { {12,4}, {24,8}, {36,12} },        0, 103, 25,  0, 24, 1 },
+    { 0x28, 0x05, 16, 24,  8, { 8, 12, 16, 20 }, { {4,4},   {0,0}   }, {0,0},   {0,0},   { {0,0} },                          2,  96, 18, 54, 12, 0 },
+    { 0x38, 0x08, 28, 36, 20, { 8, 16, 24, 32 }, { {4,4},   {12,8}  }, {20,12}, {28,16}, { {0,0} },                          0, 103, 25, 57, 16, 0 },
+    { 0x2C, 0x09, 32, 40, 24, { 8, 16, 24, 32 }, { {4,20},  {12,4}  }, {28,12}, {36,16}, { {20,8} },                         0, 103, 25, 57, 21, 0 },
+    { 0x3C, 0x0C, 44, 52, 36, { 8, 20, 32, 44 }, { {4,20},  {16,24} }, {28,28}, {40,32}, { {12,4}, {24,8}, {36,12}, {48,16} }, 0, 103, 25, 57, 42, 0 },
+};
+
+static inline uint32_t ml_r32(const uint8_t *p) { return *(const uint32_t *)(const void *)p; }
+static inline void ml_w32(uint8_t *p, uint32_t v) { *(uint32_t *)(void *)p = v; }
+
+/* the depth cueing's FLAG bits, and MAC0 / IR0 */
+static uint32_t ml_cue(uint32_t q, int32_t *mac0, int16_t *ir0)
+{
+    const int64_t dq = (int64_t)g.dqb + (int64_t)g.dqa * q, i = dq >> 12;
+    uint32_t f = dq > INT64_C(0x7FFFFFFF) ? FLAG_MAC0_POS : dq < -INT64_C(0x80000000) ? FLAG_MAC0_NEG : 0;
+    if (i < 0 || i > 0x1000)
+        f |= FLAG_IR0;
+    *mac0 = (int32_t)dq;
+    *ir0 = (int16_t)(i < 0 ? 0 : i > 0x1000 ? 0x1000 : i);
+    return f;
+}
+
+static inline uint32_t ml_flag(uint32_t f)
+{
+    f &= FLAG_WRITABLE;
+    return f & FLAG_ERROR_SRC ? f | FLAG_ERROR : f;
+}
+
+static __attribute__((noinline)) void ml_miss(RtpEntry *e, uint32_t k0, uint32_t k1)
+{
+    rtp_make(e, (int16_t)k0, (int16_t)(k0 >> 16), (int16_t)k1, 12, 0);
+    e->k0 = k0;
+    e->k1 = k1;
+    e->gen = rc_gen;
+}
+
+/* NCLIP's MAC0 (cmd_nclip) */
+static __attribute__((noinline)) int32_t ml_nclip_precise(const RtpEntry *p0, const RtpEntry *p1, const RtpEntry *p2, int32_t v)
+{
+    const int a = precise_sign(p0->px, p0->py, p1->px, p1->py, p2->px, p2->py);
+    return (a > 0) != (v > 0) || (a < 0) != (v < 0) ? a : v;
+}
+static inline int32_t ml_abs(int32_t v) { return v < 0 ? -v : v; }
+static inline __attribute__((always_inline)) int32_t ml_nclip(const RtpEntry *p0, const RtpEntry *p1, const RtpEntry *p2)
+{
+    const int32_t x0 = p0->sx - p2->sx, y0 = p0->sy - p2->sy, x1 = p1->sx - p2->sx, y1 = p1->sy - p2->sy;
+    const int32_t v = x0 * y1 - x1 * y0;
+    /* a precise corner is less than 2 from its whole-pixel one, so each difference moves by less
+     * than 4 and the area by less than 4 (|x0| + |y1| + |x1| + |y0|) + 32: past that, the precise
+     * area has the same sign and needs no working out */
+    if (precise_cull && ml_abs(v) <= 4 * (ml_abs(x0) + ml_abs(y0) + ml_abs(x1) + ml_abs(y1)) + 40 &&
+        (p0->flag & p1->flag & p2->flag & 1u))
+        return ml_nclip_precise(p0, p1, p2, v);
+    return v;
+}
+
+/* PGXP_SWC2 of a corner into the packet at k (address pk) */
+static inline __attribute__((always_inline)) void ml_corner(uint8_t *k, uint32_t pk, int at, const RtpEntry *e)
+{
+    const uint32_t v = (uint32_t)(uint16_t)e->sx | (uint32_t)(uint16_t)e->sy << 16;
+    ml_w32(k + at, v);
+    if (g_pgxp)
+        gpu_pgxp_store(pk + (uint32_t)at, v, (int)(e->flag & 1u), e->px, e->py, e->pw);
+}
+
+static inline __attribute__((always_inline)) void ml_run(CPU *c, const int kind)
+{
+    const MlKind *const K = &ml_kind[kind];
+    const int quad = K->xy[3] != 0;
+    const uint32_t s0 = c->r[16], s2 = c->r[18], s5 = c->r[21], s7 = c->r[23], gp = c->r[28], sp = c->r[29];
+    uint32_t n = c->r[22];
+    int64_t room;
+
+    if (g_trace_calls)
+        return;
+    room = (int64_t)(c->next_event - c->cycles) - (int64_t)CYC(420) - 1;    /* (a polygon costs 386 at most) */
+    if (room <= 0)
+        return;
+    if (room > 0x7FFFFFFF)
+        room = 0x7FFFFFFF;
+    if ((s0 | s2 | s5 | s7 | gp | sp) & 3u || (int32_t)n <= 0 || n > 0x8000u)
+        return;
+    if (!RAM_HIT(s0) || !RAM_HIT(s2) || !RAM_HIT(s5) || !RAM_HIT(s5 + 0x80000u) || !RAM_HIT(s7) ||
+        !RAM_HIT(gp + 628u) ||
+        /* (the stack: the renderer 8001C0D4 moves it to the scratchpad) */
+        !(RAM_HIT(sp + 16u) || ((sp + 16u) & 0x7FFFFC00u) == 0x1F800000u))
+        return;
+    if ((s0 & 0x1FFFFFu) + n * K->pkt > 0x200000u || (s2 & 0x1FFFFFu) + n * K->prim > 0x200000u ||
+        (s7 & 0x1FFFFFu) + 0x10040u > 0x200000u)
+        return;
+
+    rc_check();
+    const uint32_t gen = rc_gen, genh = rc_genh;
+    const int32_t budget = (int32_t)room;
+    const uint32_t want = (uint32_t)(K->code | 1u) << 24 | 0x010000u;
+    /* the blocks' cycles, each rounded as the recompiled code rounds it */
+    const uint32_t c1 = CYC(1), c2 = CYC(2), c5 = CYC(5), c6 = CYC(6), c7 = CYC(7), c8 = CYC(8), c9 = CYC(9);
+    const uint32_t ca = c2 + c9 + CYC(K->ca), cb = CYC(K->cb), cp = CYC(20), cd = CYC(K->cd), ce = CYC(23), cf = CYC(K->cf);
+    const uint32_t cend = c2 + (K->mid ? CYC(17) : c8) + CYC(25), cbit = K->mid ? c9 : c8;
+    const int cue_safe = (int64_t)(g.dqb < 0 ? -(int64_t)g.dqb : g.dqb) + (int64_t)(g.dqa < 0 ? -g.dqa : g.dqa) * 0x1FFFF
+                         <= INT64_C(0x7FFFFFFF);
+    const uint8_t *prim = g_ram + (s2 & 0x1FFFFFu);
+    uint8_t *k = g_ram + (s0 & 0x1FFFFFu);
+    uint8_t *const ot = g_ram + (s7 & 0x1FFFFFu);
+    const int32_t zsf = quad ? g.zsf4 : g.zsf3;
+    uint32_t used = 0, drawn = 0, count = 0, called = 0;
+    const uint32_t n0 = n;
+    RtpEntry keep[4];
+    const RtpEntry *e[4] = { NULL, NULL, NULL, NULL };
+    /* for the GTE's state at the end */
+    uint32_t junk = 0, vx[4] = { 0 }, vz[4] = { 0 }, last_mac0 = 0, otz = 0;
+    uint16_t sz_before = g.sz[3];
+    uint32_t zflag = 0;
+    int stage = 0;                          /* the last command: 1 RTPT, 2 NCLIP, 3 RTPS, 4 AVSZ */
+
+    for (;; prim += K->prim) {
+        if (n == 0)
+            break;
+        const uint32_t hdr = ml_r32(prim);
+        if ((hdr & 0xFDFF0000u) != want || (int32_t)used >= budget)
+            break;
+        __builtin_prefetch(prim + 64);
+        n--;
+        used += ca;
+        if (stage)
+            sz_before = e[stage >= 3 && quad ? 3 : 2]->sz;
+
+/* corner i: its vector, its projection (kept aside if a later corner takes its place in the table) */
+#define ML_CORNER(i) do { \
+            const uint32_t va_ = (s5 + ((uint32_t)*(const uint16_t *)(const void *)(prim + K->vi + 2 * (i)) << 3)) & 0x1FFFFCu; \
+            const uint32_t k0_ = ml_r32(g_ram + va_), z_ = ml_r32(g_ram + ((va_ + 4) & 0x1FFFFCu)) & 0xFFFFu, k1_ = z_ | 1u << 16; \
+            RtpEntry *t_ = &rc_tab[((k0_ * 0x9E3779B1u) ^ (k1_ * 0x85EBCA77u) ^ genh) >> (32 - RC_BITS)]; \
+            vx[i] = k0_; \
+            vz[i] = z_; \
+            if (UNLIKELY(t_->k0 != k0_ || t_->gen != gen || t_->k1 != k1_)) { \
+                for (int j_ = 0; j_ < (i); j_++) \
+                    if (e[j_] == t_) { \
+                        keep[j_] = *t_; \
+                        e[j_] = &keep[j_]; \
+                    } \
+                ml_miss(t_, k0_, k1_); \
+            } \
+            e[i] = t_; \
+            count++; \
+        } while (0)
+
+        ML_CORNER(0);
+        ML_CORNER(1);
+        ML_CORNER(2);
+        stage = 1;
+        ml_w32(k + K->a[0][0], ml_r32(prim + K->a[0][1]));
+        if (K->a[1][0])
+            ml_w32(k + K->a[1][0], ml_r32(prim + K->a[1][1]));
+        {
+            uint32_t f = e[0]->flag | e[1]->flag | e[2]->flag;
+            if (UNLIKELY((f & FLAG_ERROR_SRC) || !cue_safe)) {
+                int32_t m0;
+                int16_t i0;
+                f = ml_flag(f | ml_cue(e[2]->q, &m0, &i0));
+                if (f & FLAG_ERROR) {
+                    junk = f;
+                    continue;
+                }
+            }
+        }
+
+        const int32_t area = ml_nclip(e[0], e[1], e[2]);
+        stage = 2;
+        last_mac0 = junk = (uint32_t)area;
+        used += cb;
+        if (K->b[0])
+            ml_w32(k + K->b[0], ml_r32(prim + K->b[1]));
+        const uint8_t code = (uint8_t)(((hdr >> 24) & 2u) | K->code);
+        if (K->code_at == 1)
+            k[7] = code;
+        if (area <= 0)
+            continue;
+
+        ml_corner(k, s0 + drawn * K->pkt, K->xy[0], e[0]);
+        ml_corner(k, s0 + drawn * K->pkt, K->xy[1], e[1]);
+        ml_corner(k, s0 + drawn * K->pkt, K->xy[2], e[2]);
+        const uint32_t x0 = (uint32_t)(e[0]->sx + 19), x1 = (uint32_t)(e[1]->sx + 19), x2 = (uint32_t)(e[2]->sx + 19);
+        uint32_t zsum;
+        if (!quad) {                        /* 8001D21C */
+            used += cp;
+            called = 0x8001D21Cu;
+            if (x0 + 1u < 419u)
+                used += c8 + c1;
+            else if (x1 + 1u < 419u)
+                used += c8 + c8;
+            else if (x2 + 1u < 419u)
+                used += c8 + c8 + c8;
+            else {
+                used += c8 + c8 + c8 + c2 + c2;
+                continue;
+            }
+            if (x0 < 339u)
+                used += c5 + c2 + c2;
+            else if (x1 < 339u)
+                used += c5 + c6 + c2 + c2;
+            else {
+                used += c5 + c6 + c5 + c2;
+                if (x2 >= 339u)
+                    continue;
+            }
+            zsum = (uint32_t)e[0]->sz + e[1]->sz + e[2]->sz;
+        } else {
+            ML_CORNER(3);
+            stage = 3;
+            used += cd;
+            if (K->d[0])
+                ml_w32(k + K->d[0], ml_r32(prim + K->d[1]));
+            if (K->code_at == 2)
+                k[7] = code;
+            {
+                uint32_t f = e[3]->flag;
+                int32_t m0;
+                int16_t i0;
+                if (UNLIKELY((f & FLAG_ERROR_SRC) || !cue_safe)) {
+                    f = ml_flag(f | ml_cue(e[3]->q, &m0, &i0));
+                    if (f & FLAG_ERROR) {
+                        junk = f;
+                        continue;
+                    }
+                }
+            }
+            ml_corner(k, s0 + drawn * K->pkt, K->xy[3], e[3]);
+            const uint32_t x3 = (uint32_t)(e[3]->sx + 19);
+            used += ce;                     /* 8001D2D8 */
+            called = 0x8001D2D8u;
+            if (x0 < 339u)
+                used += c7 + c2 + c2;
+            else if (x1 < 339u)
+                used += c7 + c6 + c2 + c2;
+            else if (x2 < 339u)
+                used += c7 + c6 + c6 + c2 + c2;
+            else {
+                used += c7 + c6 + c6 + c5 + c2;
+                if (x3 >= 339u) {
+                    int32_t m0;             /* (the word still holds the RTPS's FLAG) */
+                    int16_t i0;
+                    junk = ml_flag(e[3]->flag | ml_cue(e[3]->q, &m0, &i0));
+                    continue;
+                }
+            }
+            zsum = (uint32_t)e[0]->sz + e[1]->sz + e[2]->sz + e[3]->sz;
+        }
+
+        const int64_t m = (int64_t)zsf * (int32_t)zsum, z = m >> 12;     /* AVSZ3 / AVSZ4 */
+        stage = 4;
+        last_mac0 = (uint32_t)m;
+        zflag = m > INT64_C(0x7FFFFFFF) ? FLAG_MAC0_POS : m < -INT64_C(0x80000000) ? FLAG_MAC0_NEG : 0;
+        if (z < 0 || z > 0xFFFF)
+            zflag |= FLAG_SZ_OTZ;
+        otz = z < 0 ? 0 : z > 0xFFFF ? 0xFFFF : (uint32_t)z;
+        used += cf;
+        for (int i = 0; i < 4; i++)
+            if (K->e[i][0])
+                ml_w32(k + K->e[i][0], ml_r32(prim + K->e[i][1]));
+        if (K->code_at == 0)
+            k[7] = code;
+        uint32_t d = otz;
+        if (!(hdr & 0x8000u)) {
+            d += 35u;
+            used += c9;
+        }
+        if (hdr & 0x4000u) {
+            d += 1u;
+            used += cbit;
+        }
+        junk = d;
+        used += cend;
+        uint8_t *const o = ot + (d & ~3u);
+        const uint32_t next = ml_r32(o);
+        ml_w32(k, (next & 0xFFFFFFu) | (uint32_t)K->tag << 24);
+        ml_w32(o, (s0 + drawn * K->pkt) & 0xFFFFFFu);
+        drawn++;
+        k += K->pkt;
+#undef ML_CORNER
+    }
+    if (n == n0)
+        return;
+
+    c->r[16] = s0 + drawn * K->pkt;
+    c->r[18] = s2 + (n0 - n) * K->prim;
+    c->r[22] = n;
+    c->cycles += used;
+    if (called)
+        c->cur_func = called;
+    MEM_W32(sp + 16u, junk);
+    if (drawn)
+        MEM_W16(gp + 628u, MEM_R16(gp + 628u) + drawn);
+    rtp_count += count;
+
+    /* the GTE as the last polygon's commands leave it */
+    const int top = quad && stage >= 3 ? 3 : 2;       /* the last corner projected */
+    for (int i = 0; i < 3; i++) {
+        const int j = i == 0 && top == 3 ? 3 : i;
+        g.v[i][0] = (int16_t)vx[j];
+        g.v[i][1] = (int16_t)(vx[j] >> 16);
+        g.v[i][2] = (int16_t)vz[j];
+        const RtpEntry *t = e[top - 2 + i];
+        g.sxy[i][0] = t->sx;
+        g.sxy[i][1] = t->sy;
+        pg[i].ok = (int)(t->flag & 1u);
+        pg[i].x = t->px;
+        pg[i].y = t->py;
+        pg[i].w = t->pw;
+        g.sz[i + 1] = t->sz;
+        g.mac[i + 1] = e[top]->mac[i];
+    }
+    g.sz[0] = top == 3 ? e[0]->sz : sz_before;
+    g.ir[1] = e[top]->ir1;
+    g.ir[2] = e[top]->ir2;
+    g.ir[3] = e[top]->ir3;
+    int32_t m0;
+    int16_t i0;
+    const uint32_t cf0 = ml_cue(e[top]->q, &m0, &i0);
+    g.ir[0] = i0;
+    if (drawn)
+        g.otz = (uint16_t)otz;
+    if (stage == 1) {
+        g.mac[0] = m0;
+        g.flag = ml_flag(e[0]->flag | e[1]->flag | e[2]->flag | cf0);
+    } else if (stage == 3) {
+        g.mac[0] = m0;
+        g.flag = ml_flag(e[3]->flag | cf0);
+    } else {
+        g.mac[0] = (int32_t)last_mac0;
+        g.flag = stage == 2 ? 0 : ml_flag(zflag);
+    }
+}
+
+#define ML_FN(i) static __attribute__((noinline)) void ml_run##i(CPU *c) { ml_run(c, i); }
+ML_FN(0) ML_FN(1) ML_FN(2) ML_FN(3) ML_FN(4) ML_FN(5) ML_FN(6) ML_FN(7)
+void model_run(CPU *c, int kind)
+{
+    static void (*const fn[8])(CPU *) = { ml_run0, ml_run1, ml_run2, ml_run3, ml_run4, ml_run5, ml_run6, ml_run7 };
+    fn[kind](c);
+}
+#endif
