@@ -727,6 +727,15 @@ int gpu_display_menu(void)
 
 void gpu_menu_begin(int period)
 {
+#if GPUW_SPLIT
+    /* 3DS: the title screen's art (its tiles' period is 320) goes to the bottom screen from here on
+     * (c3d_renderer.c): told in turn with the commands, on the worker that records them */
+    if (period == 320) {
+        extern int g_c3d_title_ttl;
+        if (gpuw_on()) gpuw_title();
+        else g_c3d_title_ttl = 6;
+    }
+#endif
     const SpriteMap menu = { 0.0f, 0.0f, 1.0f, 0.0f, MENU_CX, (int16_t)period };   /* cy: the period */
     ROUTE_BUILD(gpu_menu_begin(period));
     g_sprite_on = 1;
@@ -4171,6 +4180,10 @@ static void cmd_rect(const uint32_t *p)
     PgxpWord ttmp;
     float sx = 1.0f, sy = 1.0f;
     int32_t period = 0;
+#if VK_MAIN && defined(__3DS__)
+    extern int g_c3d_menu_rect;     /* 3DS: the rectangle is a menu's wallpaper tile (c3d_renderer.c) */
+    g_c3d_menu_rect = 0;
+#endif
     if ((TH.buf || VK_TAGS) && g_sprite_tags) {      /* sprite built at a projected point, or HUD */
         t = cmd_addr[1] != 0xFFFFFFFFu ? pgw(1) : NULL;
         if (t && !(t->w < 0.0f && t->value == p[1]))
@@ -4179,6 +4192,9 @@ static void cmd_rect(const uint32_t *p)
             buf_menu[draw_buf()] = anchor_gen;
             hud_after = 1;                  /* what is drawn over it keeps its 4:3 shape */
             period = t->cy;
+#if VK_MAIN && defined(__3DS__)
+            g_c3d_menu_rect = period > 0;
+#endif
             t = period > 0 ? NULL : &hud_word;  /* no background to repeat (Natsume logo): like the HUD */
         } else if (t && IS_HUD(t->cx)) {
             if (hud_sx() != 1.0f)

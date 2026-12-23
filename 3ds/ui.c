@@ -348,9 +348,21 @@ static volatile bool demo;              /* the pages are there, but nothing in t
 static volatile int farm_frame = -1000; /* the last frame the farm or the town ran in */
 static volatile bool at_title = true;   /* no pages: one picture, and the patches behind the gear */
 static volatile bool say_start = true;
+/* The title's own art is on this screen while the title is up (c3d_renderer.c); leaving it for a game
+ * the screen stays black (as the top goes) until the loading is over, then the pages come from black */
+static volatile bool after_title;
+static volatile int fade_from = -100;
+#define FADE 18
 static void look_for_demo(void) {
     static uint32_t draws;
     static int title_frame;
+    if (c3d_is_title_screen()) after_title = true;
+    else if (after_title) {             /* ("Now Loading" up: gp+88, 8005E2CC) */
+        static int loaded_at, title_at;
+        if (c3d_title_shown()) title_at = clock_now;
+        if (MEM_R32(0x8005E2CCu)) loaded_at = clock_now;
+        else if (loaded_at > title_at && clock_now - loaded_at > 4) { after_title = false; fade_from = clock_now; changed++; }
+    }
     bool diary = (MEM_R32(0x8006C844) & 0x4000) != 0, title = g_title_draws != draws, d = demo;
     draws = g_title_draws;
     if (title) title_frame = clock_now;
@@ -364,7 +376,12 @@ static void look_for_demo(void) {
     if (say_start != s) { say_start = s; changed++; }
     if (demo != d) { demo = d; LOGI("demo %d", d); changed++; }
     bool t = !now.in_game && !d;
-    if (t != at_title) { at_title = t; LOGI("title picture %d", t); if (!asking) page = BAG; changed++; }
+    if (t != at_title) {
+        at_title = t; LOGI("title picture %d", t); if (!asking) page = BAG; changed++;
+        if (!t && after_title) { after_title = false; fade_from = clock_now; }
+    }
+    if (clock_now - fade_from <= FADE) changed++;
+    g_c3d_title_hide = page == SETTINGS;        /* (the settings over the title's art) */
 }
 
 /* just before the game's control reads the buttons (it only does while the player is in control) */
@@ -2341,7 +2358,13 @@ static void paint(void) {
     draw_unclip();
     draw_check_start();
     if (demo) c.in_game = 1;                   /* the demo: the pages as in a game */
-    if (!c.in_game && p != SETTINGS) { page_title(); return; }
+    if (!c.in_game && p != SETTINGS) {
+        if (after_title) { draw_clear(0); return; }
+        page_title();
+        int f = clock_now - fade_from;
+        if (f >= 0 && f < FADE) draw_dim(16 - f * 16 / FADE);
+        return;
+    }
     art_ground(0, H_HEAD, 320, H_PAGE);
     if (p == SETTINGS) page_settings();
     else if (p == BAG) page_bag(&c);
@@ -2358,6 +2381,8 @@ static void paint(void) {
         else draw_window(8, Y_TABS - 30, 304, 28);
         art_text(160, p == BAG && c.in_game ? (Y_TEXT + Y_TABS) / 2 - 6 : Y_TABS - 21, 1, CENTER, INK, 296, note);
     }
+    int f = clock_now - fade_from;      /* (the first pages after the title: from black) */
+    if (f >= 0 && f < FADE) draw_dim(16 - f * 16 / FADE);
 }
 
 /* ------------------------------------------------------------------ the painter's thread */
@@ -2413,8 +2438,12 @@ static void painter_main(void *arg) {
     u32 done = 0;
     while (!g_cfg.disc_path[0] && !quit) svcSleepThread(50000000);   /* the game looks for its disc first */
     if (!quit) { art_start(); tastes_load(); }
+    bool art = false;
     while (!quit) {
-        bool big = notebook == NB_OPEN || fmap == FM_OPEN;     /* the game's picture is on this screen */
+        /* the game's picture is on this screen; or the title's art, or the memory card's wallpaper */
+        bool big = notebook == NB_OPEN || fmap == FM_OPEN, a = c3d_title_shown();
+        if (a != art) { art = a; changed++; }          /* (gone: this picture again) */
+        big = big || a;
         if (changed != done && (!big || shot)) {
             done = changed;
             int s = shot;

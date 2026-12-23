@@ -221,9 +221,10 @@ typedef struct {
     int hd_n;
     PsxVertex hd_q[MAX_HD_OVERLAY * 6];
     int hd_slot[MAX_HD_OVERLAY];
+    bool title_draw;                /* the bottom screen: the title's art, or the memory card's wallpaper */
 } PresFrame;
 
-static PresSlot  g_pres_top;
+static PresSlot  g_pres_top, g_pres_title;
 static PresFrame g_pres;
 #define OV_VERTS 1024
 static PsxVertex *g_ov;             /* what is drawn over the pictures: written while the chip is idle */
@@ -240,6 +241,156 @@ static void slot_push_tri(CmdSlot *s, const PsxVertex v[3],
                           uint16_t clut_x, uint16_t clut_y,
                           int16_t cx0, int16_t cy0, int16_t cx1, int16_t cy1,
                           int16_t rep_slot);
+
+/* ---- the title screen and the memory card screens on the bottom one
+ * The title's art (the meadow, the flowers, PRESS START and its menu, the credits) is drawn on the
+ * bottom screen as the game draws it, 1:1, and the top keeps the logo. The memory card screens'
+ * scrolling wallpaper (24x24 tiles) is drawn on both, in step. ui.c leaves its own bottom picture
+ * out while one of them is there (c3d_title_shown). */
+int             g_c3d_title_ttl = 0;
+volatile int    g_c3d_title_hide = 0;   /* ui.c: its settings page is over the title's art */    /* gpu.c / gpu_queue.c: gpu_menu_begin(320) came within the last frames */
+static CmdSlot  g_title_bot_slot;
+static bool     g_title_active  = false;
+static uint32_t g_title_bot_seq = 0;
+static int      g_title_dark_acc, g_title_dark = 255;   /* the title's fade this frame, 0-255 dark (for the animals) */
+int             g_c3d_menu_rect = 0;    /* gpu.c: the rectangle being recorded is a menu's wallpaper tile */
+static bool     g_card_has[2];          /* the top's display buffer 0/1 holds the wallpaper (since it last started over) */
+static int      g_card_n[2];            /* its tiles: a whole screen of them is the wallpaper (a HUD piece is not) */
+static bool     g_card_active  = false; /* the frame shown: the top shows the wallpaper, so the bottom does too */
+static int      g_card_buf     = -1;    /* the buffer whose tiles g_title_bot_slot holds this frame (-1: none yet) */
+static void card_route_rect(const PsxVertex v[4], uint8_t tex_kind, uint8_t raw, uint8_t abe, uint8_t abr,
+                            uint8_t tex_mode, uint16_t tp_x, uint16_t tp_y,
+                            uint16_t clut_x, uint16_t clut_y, int16_t rep_slot, int buf);
+static void card_route_cover(const PsxVertex v[4], uint8_t abe, uint8_t abr, int buf);
+
+/* Route the original title artwork by its VRAM palette. Screen coordinates vary as
+ * the logo and PRESS START slide in and out, and the credits occupy two quads. */
+extern const int g_game_lang;     /* generated/modules.c: 1 = the Portuguese disc */
+static bool title_route_quad(const PsxVertex v[4],
+                             uint8_t tex_kind, uint8_t raw, uint8_t abe, uint8_t abr,
+                             uint8_t tex_mode, uint16_t tp_x, uint16_t tp_y,
+                             uint16_t clut_x, uint16_t clut_y, int16_t rep_slot) {
+    bool meadow = tex_mode == 1 && clut_x == 320 && (clut_y == 508 || clut_y == 509);
+    bool flowers = tex_mode == 0 && clut_y == 496 &&
+                   (clut_x == 352 || clut_x == 368 || clut_x == 384);
+    bool menu = tex_mode == 0 && clut_y == 497 && (clut_x == 368 || clut_x == 384);
+    bool credits = tex_mode == 0 && clut_y == 497 && clut_x == 400;
+    if (!meadow && !flowers && !menu && !credits) return false;
+
+    /* Keep a single bottom-screen picture from the main pass. Hide routed quads
+     * from the top during interpolation too. */
+    if (g_cur_target == 0) {
+        if (g_title_bot_seq != g_frame_seq) {
+            g_title_bot_seq = g_frame_seq;
+            g_title_bot_slot.nverts = 0;
+            g_title_bot_slot.nbatches = 0;
+            g_title_bot_slot.has_draw = false;
+            g_title_dark_acc = 0;
+        }
+
+        float dy = 0.0f;
+        if (flowers) {
+            float y0 = v[0].y, y1 = v[0].y;
+            for (int i = 1; i < 4; i++) {
+                if (v[i].y < y0) y0 = v[i].y;
+                if (v[i].y > y1) y1 = v[i].y;
+            }
+            dy = 232.0f - y0 - y1;
+        } else if (menu) {
+            dy = -45.0f;                /* the options (INICIAR 141-165, CONTINUAR 166-190): their block in the middle of the screen */
+        }
+        /* the credits keep their place on the PS1 screen (dy 0), now on the bottom screen */
+        /* The Portuguese translation scrolls PRESSIONE START across the screen as a 160-wide
+         * marquee (x 400 -> -240); on the bottom screen it slid past both edges, so hold it in
+         * the middle, where the English PRESS START stands. */
+        float dx = 0.0f;
+        if (menu) {
+            float x0 = v[0].x, x1 = v[0].x;
+            for (int i = 1; i < 4; i++) {
+                if (v[i].x < x0) x0 = v[i].x;
+                if (v[i].x > x1) x1 = v[i].x;
+            }
+            float y0 = v[0].y;
+            for (int i = 1; i < 4; i++) if (v[i].y < y0) y0 = v[i].y;
+            if (x1 - x0 == 160.0f) { dx = 80.0f - x0; dy = -40.0f; }   /* PRESS START (148-172): in the middle of the screen */
+            else {
+                /* INICIAR / CONTINUAR (80-wide pictures, the words centred in them) and the hand (24 wide,
+                 * bobbing): the words lined up on the left, as a list, and the hand clear of them, a bit
+                 * apart (the game puts it where the English words begin, over CONTINUAR here) */
+                dx = 4.0f;
+                if (clut_x == 384) dx -= 9.0f;
+                else if (g_game_lang == 1 && x1 - x0 == 80.0f && y0 < 155.0f) dx -= 11.0f;   /* (INICIAR: 11 in) */
+            }
+        }
+
+        PsxVertex b[4];
+        for (int i = 0; i < 4; i++) {
+            b[i] = v[i];
+            b[i].x += dx;
+            b[i].y += dy;
+        }
+        PsxVertex t0[3] = { b[0], b[1], b[2] };
+        PsxVertex t1[3] = { b[1], b[2], b[3] };
+        slot_push_tri(&g_title_bot_slot, t0, tex_kind, raw, abe, abr, tex_mode, tp_x, tp_y,
+                      clut_x, clut_y, 0, 0, 640, 240, rep_slot);
+        slot_push_tri(&g_title_bot_slot, t1, tex_kind, raw, abe, abr, tex_mode, tp_x, tp_y,
+                      clut_x, clut_y, 0, 0, 640, 240, rep_slot);
+    }
+    return !meadow;
+}
+
+static void card_route_rect(const PsxVertex v[4], uint8_t tex_kind, uint8_t raw, uint8_t abe, uint8_t abr,
+                            uint8_t tex_mode, uint16_t tp_x, uint16_t tp_y,
+                            uint16_t clut_x, uint16_t clut_y, int16_t rep_slot, int buf) {
+    if (g_cur_target != 0) return;
+    if (g_title_bot_seq != g_frame_seq) {
+        g_title_bot_seq = g_frame_seq;
+        g_title_bot_slot.nverts = 0;
+        g_title_bot_slot.nbatches = 0;
+        g_title_bot_slot.has_draw = false;
+    }
+    if (g_card_buf != buf) {                /* (a frame's tiles go to one buffer; a new one starts over) */
+        g_card_buf = buf;
+        g_title_bot_slot.nverts = 0;
+        g_title_bot_slot.nbatches = 0;
+    }
+    if (++g_card_n[buf] >= 60) g_card_has[buf] = true;
+    PsxVertex t0[3] = { v[0], v[1], v[2] };
+    PsxVertex t1[3] = { v[1], v[2], v[3] };
+    slot_push_tri(&g_title_bot_slot, t0, tex_kind, raw, abe, abr, tex_mode, tp_x, tp_y, clut_x, clut_y, 0, 0, 640, 240, rep_slot);
+    slot_push_tri(&g_title_bot_slot, t1, tex_kind, raw, abe, abr, tex_mode, tp_x, tp_y, clut_x, clut_y, 0, 0, 640, 240, rep_slot);
+}
+
+/* What the game draws over the whole wallpaper after it (its fades to and from black, untextured
+ * and translucent) goes on the bottom's copy too, so the bottom darkens with the top. */
+static void card_route_cover(const PsxVertex v[4], uint8_t abe, uint8_t abr, int buf) {
+    if (g_cur_target != 0 || g_title_bot_seq != g_frame_seq) return;
+    if (g_c3d_title_ttl <= 0 && (!g_card_has[buf] || g_card_buf != buf)) return;   /* (the title's art: its fades too) */
+    if (g_c3d_title_ttl > 0) {                      /* how dark it makes the picture */
+        uint32_t c = v[0].color;
+        int hi = (int)(c & 255); if ((int)(c >> 8 & 255) > hi) hi = (int)(c >> 8 & 255); if ((int)(c >> 16 & 255) > hi) hi = (int)(c >> 16 & 255);
+        int d = !abe ? 255 - hi : abr == 2 ? hi : abr == 0 ? (255 - hi) / 2 : 0;
+        g_title_dark_acc = 255 - (255 - g_title_dark_acc) * (255 - d) / 255;
+    }
+    PsxVertex q[4];
+    for (int i = 0; i < 4; i++) {
+        q[i] = v[i];
+        q[i].x = v[i].x < 160.0f ? -64.0f : 384.0f;   /* (all of the bottom: the 5:3 wallpaper is wider) */
+        q[i].y = v[i].y < 120.0f ? 0.0f : 240.0f;
+        q[i].w = 1.0f;
+    }
+    PsxVertex t0[3] = { q[0], q[1], q[2] };
+    PsxVertex t1[3] = { q[1], q[2], q[3] };
+    slot_push_tri(&g_title_bot_slot, t0, 0, 0, abe, abr, 0, 0, 0, 0, 0, 0, 0, 640, 240, -1);
+    slot_push_tri(&g_title_bot_slot, t1, 0, 0, abe, abr, 0, 0, 0, 0, 0, 0, 0, 640, 240, -1);
+}
+
+/* A display buffer that starts over no longer holds the wallpaper until its tiles come again */
+static inline void card_buf_reset(const CmdSlot *s) {
+    if (s == &g_slots[0]) g_card_has[0] = false, g_card_n[0] = 0;
+    else if (s == &g_slots[1]) g_card_has[1] = false, g_card_n[1] = 0;
+}
+
 
 /* Morton LUT for 8x8 tile swizzling (x, y in 0..7 -> offset 0..63) */
 static uint8_t g_morton_lut[8][8];
@@ -756,6 +907,7 @@ static void depth_start(CmdSlot *s) {
 
 static void slot_clear(CmdSlot *s, uint32_t clear_rgba) {
     depth_start(s);
+    card_buf_reset(s);
     if (s == &g_half) g_half_clear = true;
     slot_unshare(s);
     s->nverts = 0;
@@ -767,6 +919,7 @@ static void slot_clear(CmdSlot *s, uint32_t clear_rgba) {
 
 static void slot_prepare(CmdSlot *s) {
     if (s->dirty_reset) {
+        card_buf_reset(s);
         slot_unshare(s);
         s->nverts = 0;
         s->nbatches = 0;
@@ -898,13 +1051,19 @@ static void record_polygon(Gp0State *st, const uint32_t *p, const VkXform *xf, i
 
     PsxVertex v[4];
     float psx_u[4], psx_v[4];          /* written and read under tex only */
+    float raw_x[4], raw_y[4];          /* the title quads' corners: only read with g_c3d_title_ttl */
     const float offx = (float)st->offx, offy = (float)st->offy;
+    const int title = g_c3d_title_ttl > 0;
 
     for (int i = 0; i < nv; i++) {
         uint32_t col = (i == 0 || gouraud) ? p[idx++] : p[0];
         uint32_t xy  = p[idx++];
         float x = (float)sext11(xy);
         float y = (float)sext11(xy >> 16);
+        if (title) {
+            raw_x[i] = x + offx;
+            raw_y[i] = y + offy;
+        }
         float w = 1.0f;
         if (prec && prec[i * 3 + 2] > 0.0f) {
             x = prec[i * 3];
@@ -995,9 +1154,32 @@ static void record_polygon(Gp0State *st, const uint32_t *p, const VkXform *xf, i
 
     for (int i = 0; i < nv; i++)
         v[i].y -= (float)slot_y;
+    if (quad && !tex && g_cur_target == 0 && (g_card_has[slot_y ? 1 : 0] || title)) {   /* (a fade over the memory card's wallpaper, or the title's) */
+        float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
+        for (int i = 1; i < 4; i++) {
+            x0 = fminf(x0, v[i].x); x1 = fmaxf(x1, v[i].x);
+            y0 = fminf(y0, v[i].y); y1 = fmaxf(y1, v[i].y);
+        }
+        if (x0 <= 0.0f && y0 <= 0.0f && x1 >= 320.0f && y1 >= 224.0f)
+            card_route_cover(v, (uint8_t)abe, (uint8_t)st->abr, slot_y ? 1 : 0);
+    }
 
     uint16_t clut_x = (uint16_t)((clut & 0x3Fu) << 4);
     uint16_t clut_y = (uint16_t)((clut >> 6) & 0x1FFu);
+
+    if (tex && quad && title) {
+        PsxVertex rv[4];
+        for (int i = 0; i < 4; i++) {
+            rv[i] = v[i];
+            rv[i].x = raw_x[i];
+            rv[i].y = raw_y[i] - (float)slot_y;
+            rv[i].w = 1.0f;
+        }
+        if (title_route_quad(rv, tex_kind, (uint8_t)(tex && raw), (uint8_t)abe, (uint8_t)st->abr,
+                             (uint8_t)st->tex_mode, (uint16_t)st->tp_x, (uint16_t)st->tp_y,
+                             clut_x, clut_y, rep_slot))
+            return;
+    }
 
     slot_push_tri(s, &v[0], tex_kind, (uint8_t)(tex && raw), (uint8_t)abe, (uint8_t)st->abr,
                   (uint8_t)st->tex_mode, (uint16_t)st->tp_x, (uint16_t)st->tp_y,
@@ -1042,6 +1224,17 @@ static void record_rect(Gp0State *st, const uint32_t *p, const VkXform *xf, int 
     uint8_t tex_kind = 0;
     int16_t rep_slot = -1;
     float ua = 0, ub = 0, va = 0, vb = 0;
+    if (!tex && w >= 256 && g_cur_target == 0 && (g_card_has[slot_y ? 1 : 0] || g_c3d_title_ttl > 0)) {   /* (a fade over the memory card's wallpaper, or the title's) */
+        float rx0 = (float)sext11(xy) + (float)st->offx, ry0 = (float)sext11(xy >> 16) + (float)st->offy - (float)slot_y;
+        uint32_t c = psx_col_to_abgr(p[0], 0xFF);
+        if (rx0 <= 0.0f && ry0 <= 0.0f && rx0 + w >= 320.0f && ry0 + h >= 224.0f) {
+            PsxVertex q[4] = {
+                { rx0, ry0, 0, 1, 0, 0, c }, { rx0 + w, ry0, 0, 1, 0, 0, c },
+                { rx0, ry0 + h, 0, 1, 0, 0, c }, { rx0 + w, ry0 + h, 0, 1, 0, 0, c },
+            };
+            card_route_cover(q, (uint8_t)abe, (uint8_t)st->abr, slot_y ? 1 : 0);
+        }
+    }
     if (tex) {
         if (rep && rep->px && rep->w > 0 && rep->h > 0 && rep->w <= 512 && rep->h <= 512)
             rep_slot = (int16_t)rep_handle(rep);
@@ -1067,6 +1260,29 @@ static void record_rect(Gp0State *st, const uint32_t *p, const VkXform *xf, int 
     uint32_t col = (tex && raw) ? 0xFFFFFFFFu : psx_col_to_abgr(p[0], 0xFF);
     uint16_t clut_x = (uint16_t)((clut & 0x3Fu) << 4);
     uint16_t clut_y = (uint16_t)((clut >> 6) & 0x1FFu);
+
+    /* (in 4:3 nothing tags the tiles: the memory card wallpaper's 24x24 tile, by its texture page) */
+    int card_tile = g_cur_target == 0 && (g_c3d_menu_rect ||
+                    (tex && w == 24 && h == 24 && st->tp_x == 832 && st->tp_y == 0 && st->tex_mode == 0));
+    if (tex && (g_c3d_title_ttl > 0 || card_tile)) {
+        float rx0 = (float)sext11(xy) + (float)st->offx;
+        float ry0 = (float)sext11(xy >> 16) + (float)st->offy - (float)slot_y;
+        float rx1 = rx0 + (float)w, ry1 = ry0 + (float)h;
+        PsxVertex rv[4] = {
+            { rx0, ry0, 0.0f, 1.0f, ua, va, col },
+            { rx1, ry0, 0.0f, 1.0f, ub, va, col },
+            { rx0, ry1, 0.0f, 1.0f, ua, vb, col },
+            { rx1, ry1, 0.0f, 1.0f, ub, vb, col },
+        };
+        if (g_c3d_title_ttl <= 0)                   /* (a menu's wallpaper tile: drawn on top as well) */
+            card_route_rect(rv, tex_kind, (uint8_t)(tex && raw), (uint8_t)abe, (uint8_t)st->abr,
+                            (uint8_t)st->tex_mode, (uint16_t)st->tp_x, (uint16_t)st->tp_y, clut_x, clut_y, rep_slot,
+                            slot_y ? 1 : 0);
+        else if (title_route_quad(rv, tex_kind, (uint8_t)(tex && raw), (uint8_t)abe, (uint8_t)st->abr,
+                                  (uint8_t)st->tex_mode, (uint16_t)st->tp_x, (uint16_t)st->tp_y,
+                                  clut_x, clut_y, rep_slot))
+            return;
+    }
 
     int count = nxf > 0 ? nxf : 1;
     for (int k = 0; k < count; k++) {
@@ -1512,6 +1728,11 @@ bool c3d_gpu_init(void) {
         g_slots[i].clear_color = 0x000000FFu;
     }
     g_pres_top.verts = g_vbuf[NUM_SLOTS];
+    memset(&g_title_bot_slot, 0, sizeof(CmdSlot));
+    g_title_bot_slot.verts = (PsxVertex *)linearAlloc(MAX_VERTS * sizeof(PsxVertex));
+    g_title_bot_slot.clear_color = 0x000000FFu;
+    g_pres_title.verts = (PsxVertex *)linearAlloc(MAX_VERTS * sizeof(PsxVertex));
+    if (!g_title_bot_slot.verts || !g_pres_title.verts) return false;
     g_ov = (PsxVertex *)linearAlloc(OV_VERTS * sizeof(PsxVertex));
     if (!g_pres_top.verts || !g_ov) return false;
 
@@ -1584,6 +1805,9 @@ void c3d_gpu_shutdown(void) {
     linearFree(g_ov);
     g_ov = NULL;
     g_pres_top.verts = NULL;
+    if (g_title_bot_slot.verts) linearFree(g_title_bot_slot.verts);
+    if (g_pres_title.verts) linearFree(g_pres_title.verts);
+    g_title_bot_slot.verts = g_pres_title.verts = NULL;
     shaderProgramFree(&g_prog);
     DVLB_Free(g_dvlb);
     t3_target = -1;            /* gfx's own two buffers again */
@@ -1770,10 +1994,13 @@ static void pres_copy(PresSlot *d, const CmdSlot *src) {
     d->nverts = 0;
     d->nbatches = 0;
     if (!d->verts || !src->verts) return;
-    d->verts = src->verts;                 /* shared (slot_unshare) */
+    if (d == &g_pres_top) d->verts = src->verts;   /* shared (slot_unshare) */
+    else memcpy(d->verts, src->verts, src->nverts * sizeof(PsxVertex));   /* (the title's: recorded into again at once) */
     d->nverts = src->nverts;
-    memset(g_tq, 0, sizeof g_tq);          /* a new frame's textures */
-    memset(g_kinds, 0, sizeof g_kinds);
+    if (d == &g_pres_top) {
+        memset(g_tq, 0, sizeof g_tq);      /* a new frame's textures */
+        memset(g_kinds, 0, sizeof g_kinds);
+    }
     for (uint32_t i = 0; i < src->nbatches; i++) {
         DrawBatch b = src->batches[i];
         if (b.vert_count == 0) continue;
@@ -1820,6 +2047,21 @@ void c3d_view(int dark, bool hold, bool below) {
     view_below = below && hold;
 }
 
+bool c3d_is_title_screen(void) { return g_title_active; }
+bool c3d_title_shown(void) { return g_pres.title_draw; }
+
+/* the bottom screen's picture of the frame (after the top's: its textures stay in the cache) */
+static void title_prepare(PresFrame *f, bool again) {
+    /* The memory card screens (loading, and saving from a game): the bottom shows the wallpaper while
+     * the frame shown on top holds it; the title's art only with a frame of it on top: when the top
+     * goes black (leaving the title, or between its pictures) the bottom does too, not frames later */
+    if (!again) g_card_active = !g_title_active && f->top_draw && g_card_has[g_present_slot];
+    bool title_now = g_title_active && g_frame_seq - g_title_bot_seq <= 2;     /* (the title runs at 30 frames a second) */
+    g_title_dark = title_now ? g_title_dark_acc : 255;
+    f->title_draw = (title_now || g_card_active) && !f->below && !g_c3d_title_hide && g_title_bot_slot.nverts > 0;
+    if (f->title_draw) pres_copy(&g_pres_title, &g_title_bot_slot);
+}
+
 /* again: the picture shown last once more (the pause) */
 static void prepare_frame(int wide, int sync_draw, bool again) {
     PresFrame *f = &g_pres;
@@ -1827,6 +2069,10 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
     f->wide = wide;
     f->sync_draw = sync_draw;
     g_frame_seq++;
+    if (!again) {
+        g_title_active = g_c3d_title_ttl > 0;
+        if (g_c3d_title_ttl > 0) g_c3d_title_ttl--;
+    }
 
     CmdSlot *slot = &g_slots[g_present_slot];
     if (again && last) slot = last;
@@ -1852,8 +2098,10 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
     if (f->dark >= 16 || f->below) f->label = tex_cache_get(0, 896, 0, 896, 254, V_ALL, 0x0F0F0F0Full);     /* the game's letters */
     f->top_draw = g_disp_shown && slot->has_draw && slot->nverts > 0;
     f->hd_n = 0;
+
     if (!f->top_draw) {
         g_stat_draws = g_stat_verts = 0;
+        title_prepare(f, again);
         return;
     }
     pres_copy(&g_pres_top, slot);
@@ -1887,6 +2135,7 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
         f->hd_slot[f->hd_n++] = rs;
     }
     if (!again) slot->dirty_reset = true;
+    title_prepare(f, again);
 }
 
 static void use_verts(const PsxVertex *v) {
@@ -2012,6 +2261,49 @@ static void draw_scene(C3D_RenderTarget *rt, int sw, int vp_x, int vp_w, int lef
     }
 }
 
+/* the title's art or the memory card's wallpaper on the bottom screen, 1:1 (prepare_frame) */
+static void draw_title_animals(void);
+static void render_bottom_title(void) {
+    const PresSlot *slot = &g_pres_title;
+    C3D_RenderTargetClear(g_bot_target, C3D_CLEAR_ALL, 0x000000FFu, 0);
+    onto(g_bot_target, 0, 320, 0.0f, 320.0f, 0.0f, 240.0f);
+    GSPGPU_FlushDataCache(slot->verts, slot->nverts * sizeof(PsxVertex));
+    use_verts(slot->verts);
+    C3D_AlphaTest(true, GPU_GREATER, 0);
+    int last_tex = -2, last_rep = -2, last_textured = -1, last_raw = -1, last_abe = -1, last_abr = -1;
+    for (uint32_t i = 0; i < slot->nbatches; i++) {
+        const DrawBatch *b = &slot->batches[i];
+        if (b->textured == 1) {
+            if (b->tslot != last_tex || last_textured != 1) {
+                /* (its own pictures drawn 1:1: nearest, a smoothed 4-bit page pulls in its neighbours' texels) */
+                C3D_TexSetFilter(&g_tex_cache[b->tslot].tex, GPU_NEAREST, GPU_NEAREST);
+                C3D_TexBind(0, &g_tex_cache[b->tslot].tex);
+                last_tex = b->tslot;
+                last_rep = -2;
+            }
+        } else if (b->textured == 2) {
+            if (b->tslot != last_rep || last_textured != 2) {
+                C3D_TexBind(0, &g_rep_cache[b->tslot].tex);
+                last_rep = b->tslot;
+                last_tex = -2;
+            }
+        }
+        if (b->textured != last_textured || b->raw != last_raw) {
+            configure_tev(b->textured, b->raw);
+            last_raw = b->raw;
+        }
+        if (b->abe != last_abe || (b->abe && b->abr != last_abr) ||
+            ((b->textured == 2) != (last_textured == 2))) {
+            configure_blend(b->abe, b->abr, b->textured);
+            last_abe = b->abe;
+            last_abr = b->abr;
+        }
+        last_textured = b->textured;
+        draw_arrays(GPU_TRIANGLES, (int)b->first_vert, (int)b->vert_count);
+    }
+    if (g_title_active) draw_title_animals();
+}
+
 /* ---- over the pictures, in the screen's own dots */
 static void ov_quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, u32 ctop, u32 cbottom) {
     if (g_ov_n + 6 > OV_VERTS) return;
@@ -2026,6 +2318,141 @@ static void ov_draw(int from) {
     GSPGPU_FlushDataCache(g_ov + from, (u32)(g_ov_n - from) * sizeof(PsxVertex));
     use_verts(g_ov);
     C3D_DrawArrays(GPU_TRIANGLES, from, g_ov_n - from);
+}
+
+/* ---- the cow and the chicken on the title's meadow (bottom screen)
+ * The farm's own 4-bit sprites, read from the player's disc (A_FILE.BIN, the same offsets on the
+ * NTSC-U and Portuguese discs): the adult cow's poses 3/57/58/59 (stand, graze; turned right), the
+ * hen's 0/31/32/33 (stand, peck). They darken with the title's fades instead of going at once. */
+enum {
+    TITLE_COW, TITLE_CHICKEN, TITLE_ANIMAL_COUNT,
+    TITLE_ANIMAL_FRAMES = 4,
+    TITLE_ATLAS_W = 128, TITLE_ATLAS_H = 128,
+    TITLE_COW_FRAME_H = 48, TITLE_CHICKEN_ROW = 2 * TITLE_COW_FRAME_H
+};
+typedef struct { uint32_t block_offset; int8_t x, y; } TitleAnimalFrame;   /* x, y: from the animal's ground point */
+typedef struct { uint32_t palette_offset; TitleAnimalFrame frames[TITLE_ANIMAL_FRAMES]; bool flip_x; } TitleAnimal;
+typedef struct { uint32_t size_flags; uint16_t vram_x, vram_y, width_words, height; } TitleAnimalBlock;
+static const TitleAnimal g_title_animals[TITLE_ANIMAL_COUNT] = {
+    [TITLE_COW] = { 0x381F78C, {
+        { 0x38208AC, -22, -38 }, { 0x3822010, -22, -38 },
+        { 0x38223C0, -22, -38 }, { 0x3822760, -22, -38 },
+    }, true },
+    [TITLE_CHICKEN] = { 0x380C504, {
+        { 0x380C960, -11, -20 }, { 0x380D400, -11, -20 },
+        { 0x380D4F4, -11, -22 }, { 0x380D5EC, -11, -23 },
+    }, false },
+};
+static C3D_Tex g_animals_tex;
+static struct { int w, h; float u0, v0, u1, v1; } g_animals_sub[TITLE_ANIMAL_COUNT][TITLE_ANIMAL_FRAMES];
+static bool g_animals_tried, g_animals_ready;
+
+static bool animal_read(uint32_t lba, uint32_t file_size, uint32_t offset, void *dest, size_t size) {
+    if (offset > file_size || size > file_size - offset) return false;
+    uint8_t *out = dest, sector[2352];
+    while (size) {
+        size_t start = offset % 2048, count = 2048 - start;
+        if (count > size) count = size;
+        if (!cdrom_read_sector_raw(lba + offset / 2048, sector)) return false;
+        memcpy(out, sector + 24 + start, count);
+        offset += count; out += count; size -= count;
+    }
+    return true;
+}
+static bool animal_unpack(const uint8_t *src, size_t size, uint8_t *out, size_t length) {
+    size_t written = 0;
+    while (size && written < length) {
+        unsigned code = *src++;
+        size--;
+        bool literal = code >= 128;
+        size_t count = literal ? 256 - code : code, consumed = literal ? count : 1;
+        if (!count || consumed > size || count > length - written) return false;
+        if (literal) memcpy(out + written, src, count);
+        else memset(out + written, *src, count);
+        src += consumed; size -= consumed; written += count;
+    }
+    return written == length && size == 0;
+}
+static bool animal_load(uint32_t lba, uint32_t file_size, int animal) {
+    const TitleAnimal *a = &g_title_animals[animal];
+    TitleAnimalBlock block;
+    uint16_t clut[16];
+    uint32_t palette[16];
+    if (!animal_read(lba, file_size, a->palette_offset, &block, sizeof block) ||
+        block.size_flags != 0x06000020u || block.width_words != 16 || block.height != 1 ||
+        !animal_read(lba, file_size, a->palette_offset + sizeof block, clut, sizeof clut)) return false;
+    for (int i = 0; i < 16; i++) {
+        uint16_t c = clut[i];
+        palette[i] = c ? ((c & 31) * 255 / 31) << 24 | (((c >> 5) & 31) * 255 / 31) << 16 |
+                         (((c >> 10) & 31) * 255 / 31) << 8 | 255u : 0;
+    }
+    int cell_w = animal == TITLE_COW ? 64 : 32;
+    int cell_h = animal == TITLE_COW ? TITLE_COW_FRAME_H : TITLE_ATLAS_H - TITLE_CHICKEN_ROW;
+    uint32_t *dst = g_animals_tex.data;
+    for (int i = 0; i < TITLE_ANIMAL_FRAMES; i++) {
+        uint8_t packed[64 * TITLE_COW_FRAME_H], px[64 * TITLE_COW_FRAME_H / 2];
+        uint32_t off = a->frames[i].block_offset;
+        if (!animal_read(lba, file_size, off, &block, sizeof block)) return false;
+        int w = block.width_words * 4, h = block.height;
+        if (w == 0 || w > cell_w || h == 0 || h > cell_h || block.size_flags > sizeof packed ||
+            !animal_read(lba, file_size, off + sizeof block, packed, block.size_flags) ||
+            !animal_unpack(packed, block.size_flags, px, (size_t)(w * h / 2))) return false;
+        int ox = (i % (TITLE_ATLAS_W / cell_w)) * cell_w;
+        int oy = (i / (TITLE_ATLAS_W / cell_w)) * cell_h + (animal == TITLE_COW ? 0 : TITLE_CHICKEN_ROW);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                int sx = a->flip_x ? w - 1 - x : x, tx = ox + x, ty = oy + y;
+                int index = (px[(y * w + sx) / 2] >> (4 * (sx & 1))) & 15;
+                dst[((ty >> 3) * (TITLE_ATLAS_W >> 3) + (tx >> 3)) * 64 + g_morton_lut[ty & 7][tx & 7]] = palette[index];
+            }
+        g_animals_sub[animal][i].w = w;
+        g_animals_sub[animal][i].h = h;
+        g_animals_sub[animal][i].u0 = (float)ox / TITLE_ATLAS_W;
+        g_animals_sub[animal][i].u1 = (float)(ox + w) / TITLE_ATLAS_W;
+        g_animals_sub[animal][i].v0 = 1.0f - (float)oy / TITLE_ATLAS_H;
+        g_animals_sub[animal][i].v1 = 1.0f - (float)(oy + h) / TITLE_ATLAS_H;
+    }
+    return true;
+}
+static void animals_init(void) {
+    uint32_t lba, size;
+    g_animals_tried = true;
+    if (!iso_find_file("A_FILE.BIN", &lba, &size) ||
+        !C3D_TexInit(&g_animals_tex, TITLE_ATLAS_W, TITLE_ATLAS_H, GPU_RGBA8)) return;
+    C3D_TexSetFilter(&g_animals_tex, GPU_NEAREST, GPU_NEAREST);
+    C3D_TexSetWrap(&g_animals_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    memset(g_animals_tex.data, 0, TITLE_ATLAS_W * TITLE_ATLAS_H * 4);
+    if (!animal_load(lba, size, TITLE_COW) || !animal_load(lba, size, TITLE_CHICKEN)) {
+        LOGW("c3d: the title's animals could not be read from the disc");
+        C3D_TexDelete(&g_animals_tex);
+        return;
+    }
+    C3D_TexFlush(&g_animals_tex);
+    g_animals_ready = true;
+}
+/* on the bottom target, after the title's art (render_bottom_title) */
+static void draw_title_animals(void) {
+    if (!g_animals_tried) animals_init();      /* (at the title: the disc is open by then) */
+    if (!g_animals_ready || g_title_dark >= 250) return;
+    static const uint8_t eating[] = { 1, 2, 3, 2 };
+    uint32_t cow_tick = g_frame_seq % 210, hen_tick = (g_frame_seq + 37) % 145;
+    int pose[2] = { cow_tick < 114 ? 0 : eating[(cow_tick - 114) / 8 % 4],
+                    hen_tick < 85 ? 0 : eating[(hen_tick - 85) / 5 % 4] };
+    static const int at[2][2] = { { 52, 190 }, { 278, 183 } };
+    uint32_t k = (uint32_t)(0x80 * (255 - g_title_dark) / 255);        /* (tex * colour * 2: 0x80 is as it is) */
+    uint32_t col = 0xFF000000u | k << 16 | k << 8 | k;
+    int from = g_ov_n;
+    for (int a = 0; a < TITLE_ANIMAL_COUNT; a++) {
+        const TitleAnimalFrame *fr = &g_title_animals[a].frames[pose[a]];
+        float x = (float)(at[a][0] + fr->x), y = (float)(at[a][1] + fr->y);
+        const __typeof__(g_animals_sub[0][0]) *sb = &g_animals_sub[a][pose[a]];
+        ov_quad(x, y, x + (float)sb->w, y + (float)sb->h, sb->u0, sb->v0, sb->u1, sb->v1, col, col);
+    }
+    C3D_TexBind(0, &g_animals_tex);
+    configure_tev(1, 0);
+    configure_blend(0, 0, 0);
+    C3D_AlphaTest(true, GPU_GREATER, 0);
+    ov_draw(from);
 }
 
 /* the window the game draws its texts in, and its own letters (size points wide and half again as high;
@@ -2199,6 +2626,7 @@ static void render_frame(void) {
             letters(s, x, y, 16);
         }
     }
+    if (f->title_draw && g_bot_target) render_bottom_title();
     if (f->below) {                     /* the game's own menu: the middle 320 of a wide picture's 400 columns */
         const char *s = below_button;
         if (f->wide) draw_scene(g_bot_target, 320, 0, 320, f->disp_x + f->disp_w / 10, f->disp_w - f->disp_w / 5);
@@ -2224,7 +2652,7 @@ const u8 *c3d_top_pixels(void) {
     return p;
 }
 const u16 *c3d_bottom_pixels(void) {
-    if (!g_pres.below) return NULL;
+    if (!g_pres.below && !g_pres.title_draw) return NULL;
     const u8 *p = __real_gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
     GSPGPU_InvalidateDataCache(p, 320 * 240 * 2);
     return (const u16 *)(const void *)p;

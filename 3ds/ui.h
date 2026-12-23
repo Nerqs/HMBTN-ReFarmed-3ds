@@ -36,6 +36,7 @@ void draw_window(int x, int y, int w, int h);               /* the game's */
 void draw_well(int x, int y, int w, int h, u16 ground);
 void draw_frame(int x, int y, int w, int h, int thick, u16 colour);
 void draw_clear(u16 colour);
+void draw_dim(int t);                                   /* 0..16: the whole picture toward black (16: black) */
 void draw_rect(int x, int y, int w, int h, u16 colour);
 void draw_box(int x, int y, int w, int h, int radius, u16 colour);
 int  draw_text(int x, int y, int size, int align, u16 colour, int max_w, const char *utf8);  /* y = top; returns the width */

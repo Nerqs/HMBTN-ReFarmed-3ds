@@ -19,5 +19,10 @@ int  c3d_free_core(void);           /* the core with the most time left: 3, or 2
 void c3d_sync(void);                /* the frame handed over last is drawn */
 void c3d_wake_for_close(void);      /* port_closing was set: nobody waits any longer */
 void c3d_defer(void (*fn)(void));   /* runs fn on the presentation thread after it draws the frame it was given, or at once when there is none */
+/* the title screen and the memory card screens: their own art is on the bottom screen this frame
+ * (ui.c leaves its picture out then); the title is up (its art routed, frame or not) */
+bool c3d_title_shown(void);
+bool c3d_is_title_screen(void);
+extern volatile int g_c3d_title_hide;
 const u8 *c3d_top_pixels(void);
 const u16 *c3d_bottom_pixels(void);

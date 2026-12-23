@@ -23,7 +23,7 @@ uint32_t __real_gpu_read_data(void);
 void     __real_gpu_dma_read(uint32_t *dst, int words);
 uint32_t __real_gpu_read_status(void);
 
-enum { T_GP0 = 1, T_GP1, T_VBLANK, T_QUIT, T_REC, T_SMOOTH, T_SCENE, T_FRAME, T_VNOTE };
+enum { T_GP0 = 1, T_GP1, T_VBLANK, T_QUIT, T_REC, T_SMOOTH, T_SCENE, T_FRAME, T_VNOTE, T_TITLE };
 void gpu_vram_note(void);                  /* gpu.c: what gpu_vram does to the GPU's state */
 
 static volatile uint32_t g_frames_done;   /* T_FRAMEs the worker finished */
@@ -370,6 +370,13 @@ static void scene_check(void) {
 
 void gpuw_list_begin(void) { scene_check(); }   /* dma.c: a list is walked (no GTE work within it) */
 
+/* gpu.c's gpu_menu_begin(320): the title screen's art goes to the bottom screen from here on */
+extern int g_c3d_title_ttl;                 /* c3d_renderer.c */
+void gpuw_title(void) {
+    uint32_t v = 0;
+    push_block(T_TITLE, &v, 1);
+}
+
 /* one GP0 word with its RAM address (the walk's words carry it; direct writes carry ~0) */
 static void push_gp0(uint32_t w, uint32_t addr) {
     if (g_gpu_rec_dirty) push_rec();       /* the camera / player as they are now, before these words */
@@ -542,6 +549,9 @@ static void gpuw_main(void *arg) {
             break;
         case T_VNOTE:
             gpu_vram_note();
+            break;
+        case T_TITLE:
+            g_c3d_title_ttl = 6;
             break;
         case T_FRAME: {
             uint32_t v[16];

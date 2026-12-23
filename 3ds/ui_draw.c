@@ -136,6 +136,16 @@ void draw_icon(int x, int y, int scale, const u16 *src, int w, int h) {
 }
 
 void draw_dot(int x, int y, u16 c) { if (inside(x, y)) px[y * W + x] = c; }
+void draw_dim(int t) {
+    if (t <= 0) return;
+    if (t >= 16) { for (int i = 0; i < W * H; i++) px[i] = 0; return; }
+    int k = 16 - t;
+    for (int i = 0; i < W * H; i++) {
+        u16 c = px[i];
+        px[i] = (u16)(((c >> 11) * k >> 4) << 11 | ((c >> 5 & 63) * k >> 4) << 5 | ((c & 31) * k >> 4));
+    }
+}
+
 void draw_blend(int x, int y, u16 c, int t) { if (inside(x, y)) px[y * W + x] = draw_mix(px[y * W + x], c, t); }
 
 void draw_image(int x, int y, const u16 *src, int w, int h, bool clear) {      /* clear: 0 is not drawn */

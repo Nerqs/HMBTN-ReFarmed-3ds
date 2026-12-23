@@ -18,6 +18,7 @@ void gpuw_apply(void);                 /* starts it (New 3DS, gputhread) */
 void gpuw_stop(void);
 void gpuw_report(FILE *f);
 
+void gpuw_title(void);                /* gpu.c: the title screen's art from here on (in turn, for the worker) */
 void gpuw_list_begin(void);            /* dma.c: a display list is about to be walked */
 void gpuw_push_gp0(uint32_t w, uint32_t addr);      /* a word of it, from RAM at addr */
 void gpuw_push_packet(const uint8_t *ram, uint32_t a0, uint32_t cnt);   /* a packet of it at once */
