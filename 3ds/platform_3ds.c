@@ -9,6 +9,7 @@
 #include "port.h"
 #include "disc_patch.h"
 #include "ui.h"
+#include "c3d_renderer.h"
 
 u32 __stacksize__ = 4 * 1024 * 1024;      /* the recompiled code nests as deeply as the game does */
 
@@ -43,10 +44,14 @@ void __wrap_cdrom_read_event(void) {
     t_cd += svcGetSystemTick() - t;
 }
 
-/* The data cache written back before the chip reads memory: asked of the kernel itself.  GSP's
- * GSPGPU_FlushDataCache is a request to another process, which then makes this same call. */
+/* The data cache written back before the chip reads memory.  With ownflush=1 it is asked of the kernel
+ * itself: GSP's GSPGPU_FlushDataCache is a request to another process, which then makes this same call.
+ * Off until the sound that broke on the whole console (2DS, 2026-12-23) is understood: up to 8.16 only
+ * GSP's was used. */
+static int opt_ownflush;
 Result __real_GSPGPU_FlushDataCache(const void *adr, u32 size);
 Result __wrap_GSPGPU_FlushDataCache(const void *adr, u32 size) {
+    if (!opt_ownflush) return __real_GSPGPU_FlushDataCache(adr, size);
     Result r = svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)adr, size);
     return R_SUCCEEDED(r) ? r : __real_GSPGPU_FlushDataCache(adr, size);
 }
@@ -130,6 +135,8 @@ bool platform_set_binding(const char *key, const char *val) {
     if (!strcmp(key, "pica") || !strcmp(key, "wide")) return true;      /* (always, now) */
     if (!strcmp(key, "sndthread")) { opt_sndthread = atoi(val); return true; }
     if (!strcmp(key, "soundfill")) { opt_soundfill = atoi(val); return true; }      /* 0: exact sound, for tests */
+    if (!strcmp(key, "core3")) { c3d_present_core = atoi(val) ? 3 : 2; return true; }     /* the fourth core used (c3d_renderer.c) */
+    if (!strcmp(key, "ownflush")) { opt_ownflush = atoi(val); return true; }
     if (!strcmp(key, "gputhread")) { opt_thread = atoi(val); return true; }
     return ui_script(key, val);
 }

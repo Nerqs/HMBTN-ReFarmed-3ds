@@ -75,6 +75,8 @@ typedef struct {
     int16_t  clip_x0, clip_y0, clip_x1, clip_y1; /* scissor in buffer-local coords */
     int16_t  rep_slot;          /* textured == 2: a rep handle (rep_handle) while recorded */
     int16_t  tslot;             /* in the copy presented: the texture cache slot (1) or rep cache slot (2) */
+    uint8_t  early;             /* its textures were taken before it was shown (c3d_before_write): 1 + how many */
+    struct { int16_t tslot; uint8_t abe, kind; } e[2];
 } DrawBatch;
 
 typedef struct {
@@ -94,6 +96,10 @@ typedef struct {
     int        d_layer, d_layer_max;
     uint32_t   d_seq;
     float      d_last;
+    /* what it samples: page columns (row << 4 | column) and palette rows; and what was taken early */
+    uint32_t   pages, cluts[16];
+    bool       any_early;
+    int16_t    early_at[128];       /* a hash of the batches taken early: index + 1 */
 } CmdSlot;
 
 enum { D_OFF, D_SOLID, D_FLAT, D_WIPE };    /* DrawBatch.depth: no depth; tested, written; written; the buffer emptied */
@@ -123,6 +129,8 @@ typedef struct {
     uint32_t clut_gen;
     uint32_t last_frame;
     uint64_t valid;             /* converted 32x32 pieces, bit py * 8 + px */
+    uint8_t  pins;              /* who draws with it as it is: 1, 2 a recorded slot, P_SHOWN the picture shown */
+    bool     old;               /* VRAM has another picture there by now: no lookup finds it, free without pins */
     uint16_t clut_raw[256];     /* the CLUT's VRAM words it was converted with (16 / 256) */
     C3D_Tex  tex;
 } TexCacheEntry;
@@ -168,6 +176,7 @@ static int g_disp_x = 0, g_disp_y = 0, g_disp_w = 320, g_disp_h = 240;
 static int g_present_slot = 0;      /* slot to draw on top screen */
 static int g_interp_ready = 0;      /* 1 if interp slot 2 has a picture */
 static int g_use_interp_slot = 0;
+static int g_interp_src;            /* the recorded slot the in-between picture is a redraw of */
 
 /* work the game's thread hands to the presentation thread (c3d_defer): it runs there after the
  * thread has drawn the frame it was given. NULL when none is pending. */
@@ -464,6 +473,31 @@ static void tex_convert(TexCacheEntry *e, uint64_t todo) {
     if (hi > lo) GSPGPU_FlushDataCache(dst + lo, (hi - lo) * 2u);
 }
 
+/* pieces converted from what was there before the last write to its page or palette */
+static bool tex_changed(const TexCacheEntry *e, uint32_t pgen, uint32_t cgen, int col, int page_cols) {
+    if (e->clut_gen != cgen && !clut_same(e)) return true;
+    if (pgen == e->page_gen) return false;
+    if (e->page_gen == 0 || pgen < e->page_gen || (e->ext & 0xFFFFFu)) return true;
+    for (int py = 0; py < 8; py++) {
+        if (!((e->valid >> (py * 8)) & 0xFFu)) continue;
+        for (int ly = 0; ly < 32; ly++) {
+            const uint32_t *g = g_vram_clut_gen[(e->tp_y + (py << 5) + ly) & 511];
+            for (int i = 0; i < page_cols; i++) if (g[(col + i) & 15] > e->page_gen) return true;
+        }
+    }
+    return false;
+}
+
+/* nobody of `who` draws with the textures any longer */
+#define P_SHOWN 8
+static void tex_unpin(uint8_t who) {
+    for (int i = 0; i < g_tex_nslots; i++) {
+        TexCacheEntry *e = &g_tex_cache[i];
+        e->pins &= (uint8_t)~who;
+        if (e->old && !e->pins) e->used = e->old = false;
+    }
+}
+
 static int tex_cache_get(uint8_t mode, uint16_t tp_x, uint16_t tp_y, uint16_t clut_x, uint16_t clut_y,
                          uint32_t ext, uint64_t need) {
     int col = (tp_x >> 6) & 15;
@@ -495,6 +529,14 @@ static int tex_cache_get(uint8_t mode, uint16_t tp_x, uint16_t tp_y, uint16_t cl
         }
     }
     TexCacheEntry *e;
+    if (slot >= 0) {
+        e = &g_tex_cache[slot];
+        if (e->pins && (e->page_gen != pgen || e->clut_gen != cgen) && tex_changed(e, pgen, cgen, col, page_cols)) {
+            tex_hash_unlink(slot);      /* a picture still draws with it: it stays, and the new one gets its own */
+            e->old = true;
+            slot = -1;
+        }
+    }
     if (slot >= 0) {
         e = &g_tex_cache[slot];
         e->last_frame = g_frame_seq;
@@ -532,7 +574,7 @@ static int tex_cache_get(uint8_t mode, uint16_t tp_x, uint16_t tp_y, uint16_t cl
                 lru = i;
                 lru_frame = 0;
                 break;
-            } else if (g_tex_cache[i].last_frame < lru_frame) {
+            } else if (!g_tex_cache[i].pins && g_tex_cache[i].last_frame < lru_frame) {
                 lru_frame = g_tex_cache[i].last_frame;
                 lru = i;
             }
@@ -574,6 +616,8 @@ static int tex_cache_get(uint8_t mode, uint16_t tp_x, uint16_t tp_y, uint16_t cl
         e->clut_gen = cgen;
         e->last_frame = g_frame_seq;
         e->valid = 0;
+        e->pins = 0;
+        e->old = false;
         clut_keep(e);
         uint32_t b = tex_hash(mode, tp_x, tp_y, clut_x, clut_y, ext);
         g_tex_next[slot] = g_tex_bucket[b];
@@ -757,8 +801,19 @@ static void depth_start(CmdSlot *s) {
     s->d_last = 1e30f;
 }
 
+/* it starts over: what it drew with is let go */
+static void slot_forget(CmdSlot *s) {
+    s->pages = 0;
+    memset(s->cluts, 0, sizeof s->cluts);
+    if (!s->any_early) return;          /* (only slots 0 and 1, recorded by one thread) */
+    s->any_early = false;
+    memset(s->early_at, 0, sizeof s->early_at);
+    tex_unpin((uint8_t)(1u << (s - g_slots)));
+}
+
 static void slot_clear(CmdSlot *s, uint32_t clear_rgba) {
     depth_start(s);
+    slot_forget(s);
     if (s == &g_half) g_half_clear = true;
     slot_unshare(s);
     s->nverts = 0;
@@ -771,6 +826,7 @@ static void slot_clear(CmdSlot *s, uint32_t clear_rgba) {
 static void slot_prepare(CmdSlot *s) {
     if (s->dirty_reset) {
         slot_unshare(s);
+        slot_forget(s);
         s->nverts = 0;
         s->nbatches = 0;
         s->dirty_reset = false;
@@ -793,7 +849,7 @@ static void slot_push_tri(CmdSlot *s, const PsxVertex v[3],
     /* Try to merge into the previous batch if state matches */
     if (s->nbatches > 0) {
         DrawBatch *b = &s->batches[s->nbatches - 1];
-        if (b->textured == textured && b->raw == raw && b->abe == abe &&
+        if (!b->early && b->textured == textured && b->raw == raw && b->abe == abe &&
             (!abe || b->abr == abr) && b->depth == s->depth && b->ext == s->ext &&
             b->clip_x0 == cx0 && b->clip_y0 == cy0 && b->clip_x1 == cx1 && b->clip_y1 == cy1 &&
             (textured == 0 ||
@@ -828,6 +884,12 @@ static void slot_push_tri(CmdSlot *s, const PsxVertex v[3],
     b->clip_x1    = cx1;
     b->clip_y1    = cy1;
     b->rep_slot   = rep_slot;
+    b->early      = 0;
+    if (textured == 1) {
+        const uint32_t row = tp_y >= 256 ? 16 : 0, c = tp_x >> 6;
+        for (uint32_t i = 0; i < 1u << (tex_mode < 2 ? tex_mode : 2); i++) s->pages |= 1u << (row + ((c + i) & 15));
+        if (tex_mode < 2) s->cluts[(clut_y & 511) >> 5] |= 1u << (clut_y & 31);
+    }
     b->depth      = s->depth;
     b->ext        = s->ext;
     memcpy(&s->verts[s->nverts], v, 3 * sizeof(PsxVertex));
@@ -1441,8 +1503,9 @@ void vkr_vblank(int shown, int x, int y, int dw, int dh) {
 }
 
 void vkr_kick(int x, int y, int dw, int dh) {
-    (void)x; (void)y; (void)dw; (void)dh;
+    (void)x; (void)dw; (void)dh;
     if (g_cur_target == 1) {
+        g_interp_src = y >= 240;
         g_interp_ready = 1;
     }
 }
@@ -1558,7 +1621,9 @@ void c3d_reset_state(void) {
         g_slots[i].clear_color = 0x000000FFu;
         g_slots[i].has_draw = false;
         g_slots[i].dirty_reset = false;
+        slot_forget(&g_slots[i]);
     }
+    tex_unpin(0xFF);
     g_hd_overlay_n = 0;
     pres_kept = false;
 }
@@ -1769,37 +1834,146 @@ static int clut_kinds(uint8_t mode, uint16_t x, uint16_t y) {
     return has;
 }
 
+/* the textures of a recorded batch, from VRAM as it is now: up to two batches to draw, out (one of the
+ * texels that blend, then the opaque ones); who: the pin they get */
+static int batch_textures(const DrawBatch *src, uint64_t need, uint8_t who, DrawBatch out[2]) {
+    DrawBatch b = *src;
+    int n = 0;
+    if (b.abe) {
+        int has = clut_kinds(b.tex_mode, b.clut_x, b.clut_y);
+        if (has == 1) b.abe = 0;
+        else if (has == 3) {
+            DrawBatch t = b;
+            t.ext |= V_STP << 20;
+            t.tslot = (int16_t)tex_quick_get(t.tex_mode, t.tp_x, t.tp_y, t.clut_x, t.clut_y, t.ext, need);
+            if (t.tslot >= 0) {
+                g_tex_cache[t.tslot].pins |= who;
+                out[n++] = t;
+            }
+            b.ext |= V_OPAQUE << 20;
+            b.abe = 0;
+        }
+    }
+    b.tslot = (int16_t)tex_quick_get(b.tex_mode, b.tp_x, b.tp_y, b.clut_x, b.clut_y, b.ext, need);
+    if (b.tslot >= 0) {
+        g_tex_cache[b.tslot].pins |= who;
+        out[n++] = b;
+    }
+    return n;
+}
+
+static uint32_t early_hash(const DrawBatch *b) {
+    return ((uint32_t)b->tp_x >> 6 ^ (uint32_t)b->tp_y >> 4 ^ (uint32_t)b->tex_mode << 5 ^ (uint32_t)b->clut_x >> 4 ^
+            (uint32_t)b->clut_y * 5u ^ (uint32_t)b->abe << 6 ^ b->ext) & 127;
+}
+static bool early_same(const DrawBatch *a, const DrawBatch *b) {
+    return a->tex_mode == b->tex_mode && a->tp_x == b->tp_x && a->tp_y == b->tp_y && a->ext == b->ext && a->abe == b->abe &&
+           (a->tex_mode >= 2 || (a->clut_x == b->clut_x && a->clut_y == b->clut_y));
+}
+/* the batch of s taken early with the same page and palette, that has the pieces needed */
+static const DrawBatch *early_find(const CmdSlot *s, const DrawBatch *b, uint64_t need) {
+    if (!s->any_early) return NULL;
+    for (uint32_t h = early_hash(b), k = 0; k < 128 && s->early_at[(h + k) & 127]; k++) {
+        const DrawBatch *o = &s->batches[s->early_at[(h + k) & 127] - 1];
+        if (!early_same(o, b)) continue;
+        for (int i = 0; i < o->early - 1; i++) if (need & ~g_tex_cache[o->e[i].tslot].valid) return NULL;
+        return o;
+    }
+    return NULL;
+}
+
+/* does [a, a + an) meet [b, b + bn), both going round at size (a power of two)? */
+static inline bool meets(int a, int an, int b, int bn, int size) {
+    return ((b - a) & (size - 1)) < an || ((a - b) & (size - 1)) < bn;
+}
+
+/* VRAM is about to change in this rectangle.  The game sends the next picture's sprites as soon as this
+ * one is drawn, often before it is shown, and a picture's textures are only taken when it is shown: those
+ * of the recorded batches that read there are taken now.  (On the PS1 GPU's thread; the chip may be
+ * drawing the picture before: what that one draws with is pinned, and never written to.) */
+void c3d_before_write(int x, int y, int w, int h) {
+    if (!g_c3d_inited || w <= 0 || h <= 0) return;
+    x &= 1023; y &= 511;
+    uint32_t cols = 0;
+    for (int i = 0; i < 16; i++) if (meets(x, w, i * 64, 64, 1024)) cols |= 1u << i;
+    const uint32_t pages = (meets(y, h, 0, 256, 512) ? cols : 0) | (meets(y, h, 256, 256, 512) ? cols << 16 : 0);
+    for (int k = 0; k < 2; k++) {
+        CmdSlot *s = &g_slots[k];
+        if (!s->nbatches || s->dirty_reset) continue;       /* (shown already: it has them) */
+        bool hit = (s->pages & pages) != 0;
+        for (int i = 0; i < h && i < 512 && !hit; i++) hit = s->cluts[((y + i) & 511) >> 5] >> ((y + i) & 31) & 1;
+        if (!hit) continue;
+        bool first = true;
+        for (uint32_t i = 0; i < s->nbatches; i++) {
+            DrawBatch *b = &s->batches[i];
+            if (b->textured != 1 || b->early) continue;
+            const float *bx = s->uvbox[i];
+            uint64_t need = 0;
+            bool in = b->tex_mode < 2 && meets(y, h, b->clut_y & 511, 1, 512) && meets(x, w, b->clut_x, b->tex_mode ? 256 : 16, 1024);
+            const int pw = 8 << (b->tex_mode < 2 ? b->tex_mode : 2);        /* VRAM words across a piece */
+            if (!in && meets(y, h, b->tp_y, 256, 512) && meets(x, w, b->tp_x, pw * 8, 1024)) {
+                need = b->ext ? ~0ull : tex_box_pieces(bx[0], bx[1], bx[2], bx[3]);
+                for (int p = 0; p < 64 && !in; p++)
+                    in = need >> p & 1 && meets(y, h, (b->tp_y + (p >> 3) * 32) & 511, 32, 512) && meets(x, w, (b->tp_x + (p & 7) * pw) & 1023, pw, 1024);
+            }
+            if (!in) continue;
+            if (!need) need = b->ext ? ~0ull : tex_box_pieces(bx[0], bx[1], bx[2], bx[3]);
+            if (first) {                /* (VRAM may have changed since these were filled) */
+                first = false;
+                memset(g_tq, 0, sizeof g_tq);
+                memset(g_kinds, 0, sizeof g_kinds);
+            }
+            DrawBatch out[2];
+            int n = batch_textures(b, need, (uint8_t)(1u << k), out);
+            for (int j = 0; j < n; j++) {
+                b->e[j].tslot = out[j].tslot;
+                b->e[j].abe = out[j].abe;
+                b->e[j].kind = (uint8_t)(out[j].ext >> 20);
+            }
+            b->early = (uint8_t)(1 + n);
+            s->any_early = true;
+            uint32_t at = early_hash(b), t = 0;
+            while (t < 127 && s->early_at[(at + t) & 127] && !early_same(&s->batches[s->early_at[(at + t) & 127] - 1], b)) t++;
+            if (t < 127 && !s->early_at[(at + t) & 127]) s->early_at[(at + t) & 127] = (int16_t)(i + 1);
+        }
+    }
+}
+
 /* copy a recorded slot into the presented one, resolving every batch's texture */
 static void pres_copy(PresSlot *d, const CmdSlot *src) {
     d->nverts = 0;
     d->nbatches = 0;
+    tex_unpin(P_SHOWN);                    /* (the chip is idle) */
     if (!d->verts || !src->verts) return;
     d->verts = src->verts;                 /* shared (slot_unshare) */
     d->nverts = src->nverts;
     memset(g_tq, 0, sizeof g_tq);          /* a new frame's textures */
     memset(g_kinds, 0, sizeof g_kinds);
+    /* an in-between picture draws with what the picture it is a redraw of does */
+    const CmdSlot *of = src == &g_slots[2] ? &g_slots[g_interp_src] : NULL;
     for (uint32_t i = 0; i < src->nbatches; i++) {
         DrawBatch b = src->batches[i];
         if (b.vert_count == 0) continue;
         if (b.textured == 1) {
             const float *bx = src->uvbox[i];
             const uint64_t need = b.ext ? ~0ull : tex_box_pieces(bx[0], bx[1], bx[2], bx[3]);
-            if (b.abe) {
-                int has = clut_kinds(b.tex_mode, b.clut_x, b.clut_y);
-                if (has == 1) b.abe = 0;
-                else if (has == 3 && d->nbatches + 1 < MAX_BATCHES) {   /* those that blend, then the opaque ones */
-                    DrawBatch t = b;
-                    t.ext |= V_STP << 20;
-                    t.tslot = (int16_t)tex_quick_get(t.tex_mode, t.tp_x, t.tp_y, t.clut_x, t.clut_y, t.ext, need);
-                    if (t.tslot >= 0) d->batches[d->nbatches++] = t;
-                    b.ext |= V_OPAQUE << 20;
-                    b.abe = 0;
+            const DrawBatch *early = b.early ? &src->batches[i] : of ? early_find(of, &b, need) : NULL;
+            DrawBatch out[2];
+            int n;
+            if (early) {
+                for (n = 0; n < early->early - 1; n++) {
+                    out[n] = b;
+                    out[n].tslot = early->e[n].tslot;
+                    out[n].abe = early->e[n].abe;
+                    out[n].ext |= (uint32_t)early->e[n].kind << 20;
+                    g_tex_cache[out[n].tslot].pins |= P_SHOWN;
+                    g_tex_cache[out[n].tslot].last_frame = g_frame_seq;
                 }
-            }
-            if (d->nbatches >= MAX_BATCHES) break;
-            b.tslot = (int16_t)tex_quick_get(b.tex_mode, b.tp_x, b.tp_y, b.clut_x, b.clut_y, b.ext, need);
-            if (b.tslot < 0) continue;
-        } else if (b.textured == 2) {
+            } else n = batch_textures(&b, need, P_SHOWN, out);
+            for (int j = 0; j < n && d->nbatches < MAX_BATCHES; j++) d->batches[d->nbatches++] = out[j];
+            continue;
+        }
+        if (b.textured == 2) {
             b.tslot = (int16_t)rep_handle_slot(b.rep_slot);
             if (b.tslot < 0) continue;
         } else {
@@ -1873,7 +2047,11 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
     view_hold_new = false;
     f->label = -1;
     if (f->dark >= 16 || f->below) f->label = tex_cache_get(0, 896, 0, 896, 254, V_ALL, 0x0F0F0F0Full);     /* the game's letters */
-    if (keep) return;
+    const int label = f->label;
+    if (keep) {
+        if (label >= 0) g_tex_cache[label].pins |= P_SHOWN;
+        return;
+    }
     f->top_draw = g_disp_shown && slot->has_draw && slot->nverts > 0;
     f->hd_n = 0;
     pres_kept = f->top_draw;
@@ -1883,6 +2061,7 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
         return;
     }
     pres_copy(&g_pres_top, slot);
+    if (label >= 0) g_tex_cache[label].pins |= P_SHOWN;
     g_stat_draws = (int)slot->nbatches;
     g_stat_verts = (int)slot->nverts;
     hw_draws += slot->nbatches;
@@ -2291,7 +2470,8 @@ const u16 *c3d_bottom_pixels(void) {
 }
 
 /* ------------------------------------------------------------------ presentation thread */
-int c3d_present_core = 3;          /* the New 3DS's fourth core, or its third when that one runs nothing of ours */
+int c3d_present_core = 2;          /* core3=1: the New 3DS's fourth core, or its third when that one runs nothing of ours.
+                                    * Off as ownflush is (platform_3ds.c): up to 8.16 nothing of ours ran there */
 static Thread g_rt;
 static LightEvent g_rt_work, g_rt_idle;
 static volatile bool g_rt_quit;
@@ -2469,6 +2649,7 @@ int c3d_free_core(void) {
     static int core;
     bool new_3ds = false;
     if (core) return core;
+    if (c3d_present_core != 3) return core = 2;
     APT_CheckNew3DS(&new_3ds);
     return core = new_3ds && core_runs_beside(3) ? 3 : 2;
 }

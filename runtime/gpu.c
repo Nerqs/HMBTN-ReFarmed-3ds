@@ -4272,6 +4272,14 @@ static void cmd_rect(const uint32_t *p)
 /* VRAM commands                                                            */
 /* ======================================================================= */
 
+/* the 3DS's renderer takes a picture's textures from VRAM late: it is told before they change */
+#if defined(__3DS__) && VK_MAIN
+void c3d_before_write(int x, int y, int w, int h);
+#define BEFORE_WRITE(x, y, w, h) do { if (g_vk && !replaying) c3d_before_write((int)(x), (int)(y), (int)(w), (int)(h)); } while (0)
+#else
+#define BEFORE_WRITE(x, y, w, h) ((void)0)
+#endif
+
 static void cmd_fill(const uint32_t *p)
 {
     uint32_t c = p[0];
@@ -4566,8 +4574,11 @@ static void gp0_execute(const uint32_t *p)
     case 0:
         if (op == 0x01)
             clut_invalidate();
-        else if (op == 0x02)
+        else if (op == 0x02) {
+            if ((p[1] & 0x3F0u) >= 640u)        /* (left of it are the pictures: nothing draws from them) */
+                BEFORE_WRITE(p[1] & 0x3F0u, p[1] >> 16 & 0x1FFu, ((p[2] & 0x3FFu) + 0xFu) & ~0xFu, p[2] >> 16 & 0x1FFu);
             cmd_fill(p);
+        }
         else if (op == 0x1F)
             S.irq = 1;
         break;
@@ -4581,6 +4592,9 @@ static void gp0_execute(const uint32_t *p)
         cmd_rect(p);
         break;
     case 4:
+        if (((p[1] ^ p[2]) & 0x01FF03FFu) || S.mask_set)        /* (onto itself: only a wait) */
+            BEFORE_WRITE(p[2] & 0x3FFu, p[2] >> 16 & 0x1FFu, p[3] & 0x3FFu ? p[3] & 0x3FFu : 0x400u,
+                         p[3] >> 16 & 0x1FFu ? p[3] >> 16 & 0x1FFu : 0x200u);
         cmd_copy(p);
         break;
     case 5:
@@ -4596,6 +4610,7 @@ static void gp0_execute(const uint32_t *p)
         S.wr_cx = S.wr_x;
         S.wr_cy = S.wr_y;
         S.gp0_state = GP0_STATE_VRAM_WRITE;
+        BEFORE_WRITE(S.wr_x, S.wr_y, S.wr_w, S.wr_h);
         up3_nkeep = 0;
         up3_keep_on = 1;
         vg_mark(S.wr_x, S.wr_y, S.wr_w, S.wr_h);
