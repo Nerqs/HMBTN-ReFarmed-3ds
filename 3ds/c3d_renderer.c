@@ -305,7 +305,13 @@ static inline int32_t sext11(uint32_t v) {
     return (int32_t)((v & 0x7FFu) ^ 0x400u) - 0x400;
 }
 
-static inline float moved_coord(float p, int off, float c, float d, float s) {
+/* where a tagged point goes. What stands in the world goes exactly there, as the ground under it does:
+ * rounded, each corner by itself, it took steps against the ground and changed its width by half a dot as
+ * the camera moved. (Its texels are as wide as the screen's dots, so it stays sharp.) The rest, the HUD
+ * and the menus, stays on half dots. */
+int c3d_steady = 1;                 /* steady=0: rounded too, to compare */
+static inline float moved_coord(float p, int off, float c, float d, float s, bool world) {
+    if (world && c3d_steady) return c + d + (p + off - c) * s - 1.0f / 512.0f - off;
     return (rintf((c + d + (p + off - c) * s) * g_scale) - (1.0f / 256.0f)) / g_scale - off;
 }
 
@@ -988,8 +994,8 @@ static void record_polygon(Gp0State *st, const uint32_t *p, const VkXform *xf, i
             y = prec[i * 3 + 1];
             w = prec[i * 3 + 2];
         } else if (xf) {
-            x = moved_coord(x, st->offx, xf->cx, xf->dx, xf->sx);
-            y = moved_coord(y, st->offy, xf->cy, xf->dy, xf->sy);
+            x = moved_coord(x, st->offx, xf->cx, xf->dx, xf->sx, xf->mz != 0.0f);
+            y = moved_coord(y, st->offy, xf->cy, xf->dy, xf->sy, xf->mz != 0.0f);
         }
         v[i].ax = v[i].ay = v[i].az = 0.0f;
         if (prec && prec[i * 3 + 2] > 0.0f) v[i].az = A_3D;
@@ -1166,10 +1172,10 @@ static void record_rect(Gp0State *st, const uint32_t *p, const VkXform *xf, int 
 
         if (nxf > 0) {
             const VkXform *f = &xf[k];
-            x0 = moved_coord((float)(f->x - st->offx), st->offx, f->cx, f->dx, f->sx);
-            x1 = moved_coord((float)(f->x - st->offx + w), st->offx, f->cx, f->dx, f->sx);
-            y0 = moved_coord((float)(f->y - st->offy), st->offy, f->cy, f->dy, f->sy);
-            y1 = moved_coord((float)(f->y - st->offy + h), st->offy, f->cy, f->dy, f->sy);
+            x0 = moved_coord((float)(f->x - st->offx), st->offx, f->cx, f->dx, f->sx, f->mz != 0.0f);
+            x1 = moved_coord((float)(f->x - st->offx + w), st->offx, f->cx, f->dx, f->sx, f->mz != 0.0f);
+            y0 = moved_coord((float)(f->y - st->offy), st->offy, f->cy, f->dy, f->sy, f->mz != 0.0f);
+            y1 = moved_coord((float)(f->y - st->offy + h), st->offy, f->cy, f->dy, f->sy, f->mz != 0.0f);
             if (f->clip1 > f->clip0) {
                 int c0 = f->clip0;
                 int c1 = f->clip1;
@@ -1215,8 +1221,8 @@ static void record_line(Gp0State *st, float x0, float y0, uint32_t c0, float x1,
      * into a thin second line once scaled to the screen. */
     x0 += 0.5f; y0 += 0.5f; x1 += 0.5f; y1 += 0.5f;
     if (xf) {
-        x0 = moved_coord(x0, st->offx, xf->cx, xf->dx, xf->sx);
-        x1 = moved_coord(x1, st->offx, xf->cx, xf->dx, xf->sx);
+        x0 = moved_coord(x0, st->offx, xf->cx, xf->dx, xf->sx, xf->mz != 0.0f);
+        x1 = moved_coord(x1, st->offx, xf->cx, xf->dx, xf->sx, xf->mz != 0.0f);
     }
     int slot_y = (st->e3y >= 240) ? 240 : 0;
     CmdSlot *s = active_slot_for_y(slot_y);

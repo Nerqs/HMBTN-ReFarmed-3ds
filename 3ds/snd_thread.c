@@ -9,8 +9,10 @@
 #include "spu.h"
 
 static const u32 *cd_data;
+extern uint32_t spu_exact, spu_total;        /* spu.c */
 
 int opt_sndthread = 1, opt_soundfill = 1;
+int opt_sndcore = 2;                         /* 3, 1: testing (away from the drawing) */
 bool snd_hurried;
 volatile bool snd_quiet;                     /* the game is paused: no sound of its own */
 volatile u32 tick_snd;
@@ -244,6 +246,7 @@ void snd_thread_hold(bool on) {
 void snd_thread_report(FILE *f) {
     fprintf(f, "sound thread: ring read %lu of %lu, at %08lX, marks %lu of %lu\n", (unsigned long)r_pos, (unsigned long)w_pos, (unsigned long)ring[r_pos & MASK],
             (unsigned long)mark_done, (unsigned long)mark);
+    fprintf(f, "sound made sample by sample: %lu of %lu\n", (unsigned long)spu_exact, (unsigned long)spu_total);
 }
 
 void snd_thread_start(void) {
@@ -252,7 +255,10 @@ void snd_thread_start(void) {
     LightEvent_Init(&progress, RESET_ONESHOT);
     LightLock_Init(&fill_lock);
     /* before the graphics (2F): a late picture is seen less than a gap is heard */
-    worker = threadCreate(worker_main, NULL, 32 * 1024, 0x2E, 2, false);
+    if (opt_sndcore == 1) APT_SetAppCpuTimeLimit(80);     /* (the system's core: a share of it) */
+    if (opt_sndcore != 2) worker = threadCreate(worker_main, NULL, 32 * 1024, opt_sndcore == 1 ? 0x18 : 0x2E, opt_sndcore, false);
+    if (worker) LOGI("sound on core %d", opt_sndcore);
+    else worker = threadCreate(worker_main, NULL, 32 * 1024, 0x2E, 2, false);
     if (!worker) LOGW("sound stays on the main core");
 }
 

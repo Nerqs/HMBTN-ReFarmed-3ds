@@ -17,6 +17,7 @@ void c3d_view(int dark, bool hold, bool below);
 void c3d_reset_state(void);         /* a save state was loaded: nothing recorded stays */
 int  c3d_free_core(void);           /* the core with the most time left: 3, or 2 when 3 runs nothing of ours */
 extern int c3d_present_core;        /* core3=1: 3, else 2 */
+extern int c3d_steady;
 void c3d_before_write(int x, int y, int w, int h);  /* gpu.c: a load, copy or fill is about to change VRAM there */
 void c3d_sync(void);                /* the frame handed over last is drawn */
 void c3d_wake_for_close(void);      /* port_closing was set: nobody waits any longer */

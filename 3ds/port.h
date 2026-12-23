@@ -48,6 +48,7 @@ extern volatile int below_down;                     /* the game's picture and it
 
 /* snd_thread.c: the sound unit on core 2 */
 extern int opt_sndthread, opt_soundfill;
+extern int opt_sndcore;
 extern volatile bool snd_quiet;                     /* the game is paused */
 extern u32 snd_filled;                              /* sound made by the sound unit alone, while the game ran late */
 void snd_thread_hold(bool on);
