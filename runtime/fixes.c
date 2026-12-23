@@ -977,7 +977,9 @@ int g_race_wide = 1;
 int g_race_wide;
 #endif
 #define RACE_SIDE 40
+int g_race_ground;                  /* the track was drawn: so many frames more it counts as shown (the game draws every other one) */
 uint32_t race_tile_left(uint32_t x, int w) {
+    g_race_ground = 6;
     return g_race_wide && (int32_t)x > -RACE_SIDE ? x - (uint32_t)w : x;
 }
 

@@ -138,7 +138,9 @@ void gpu_thread_frame(int frame) {
     static u32 hurried_n;
     int pic, hold;
     display_hold(&pic, &hold);
-    if (!pic && flat_race()) pic = g_race_wide ? 2 : 1;
+    /* the pictures before and after the race have nothing at the sides but what lies beside them in VRAM: black there */
+    if (!pic && flat_race()) pic = g_race_wide && g_race_ground > 0 ? 2 : 1;
+    if (g_race_ground > 0) g_race_ground--;
     /* run at full speed (loading, a scene skipped): one picture in 8 is enough */
     const bool skip = snd_hurried && (++hurried_n & 7) && !shot_due(frame);
     const uint32_t m[5] = { (uint32_t)pic, (uint32_t)hold, skip, snd_hurried, (uint32_t)frame };
