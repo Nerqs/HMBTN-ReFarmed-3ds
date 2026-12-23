@@ -409,10 +409,10 @@ void cdrom_read_event(void) {
         return;
     }
 #ifdef __3DS__
-    /* streamed music or ambience still on its way from the SD card: the drive takes 1 ms more (as after a
-     * longer seek) instead of the game standing still; 0.1 s at most */
+    /* still on its way from the SD card (music, or the few sectors the game reads as it goes): the drive takes
+     * 1 ms more, as after a longer seek, instead of the game standing still; 0.1 s at most */
     static int late;
-    if ((cd.mode & 0x40) && !use_pak && late < 100 && !disc_ahead_ready(cd.cur_lba)) {
+    if (!cd_hurried && !use_pak && late < 100 && !disc_ahead_ready(cd.cur_lba)) {
         late++;
         sched_set(EV_CDROM_READ, g_cpu.cycles + 33869);
         return;
