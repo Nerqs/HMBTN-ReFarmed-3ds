@@ -32,8 +32,8 @@ WRAPPED += oGF_FARM_800C3D70 f_80032B84 f_8001719C f_800225C4    # noon_3ds.c, u
 WRAP   := $(foreach f,$(WRAPPED),-Wl,--wrap=$(f))
 
 GEN    := $(wildcard $(ROOT)/generated/*.c)
-# replaced here: the window, threads, online co-op, the second farmer's window (gpu_view2*, gpu_band*: more copies of gpu.c)
-SKIP   := platform_sdl.c gpu_view2% gpu_band% gpu_replay2.c gpu_replay3.c workers.c netplay.c texpack.c machine.c p2view.c
+# replaced here: the window, threads, online co-op, the second farmer's window, redraws (gpu_*: more copies of gpu.c)
+SKIP   := platform_sdl.c gpu_view2% gpu_band% gpu_replay% workers.c netplay.c texpack.c machine.c p2view.c
 RT     := $(addprefix $(ROOT)/runtime/,$(filter-out $(SKIP),$(notdir $(wildcard $(ROOT)/runtime/*.c)))) $(wildcard *.c)
 OBJS   := $(patsubst %.c,$(B)/obj/%.o,$(notdir $(GEN) $(RT))) $(B)/obj/psx.shbin.o
 VPATH  := $(ROOT)/generated:$(ROOT)/runtime:.
@@ -56,7 +56,7 @@ $(B)/obj/psx.shbin.o: psx.v.pica
 	@cd $(B)/obj && bin2s -H psx_shbin.h psx.shbin | $(CC) -x assembler-with-cpp $(ARCH) -c - -o psx.shbin.o
 $(B)/obj/c3d_renderer.o: $(B)/obj/psx.shbin.o
 # what runs for every command and corner of a picture
-$(addprefix $(B)/obj/,gpu.o gpu_replay.o gpu_replayb.o edgefill.o c3d_renderer.o gpu_queue.o): OPT := -O3 -fomit-frame-pointer
+$(addprefix $(B)/obj/,gpu.o edgefill.o c3d_renderer.o gpu_queue.o): OPT := -O3 -fomit-frame-pointer
 
 # the bottom screen's text, made before anything is compiled
 $(patsubst %.c,$(B)/obj/%.o,$(notdir $(RT))): | $(B)/obj/ui_text.h

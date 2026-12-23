@@ -9,7 +9,7 @@
  *  - Runs with g_vk >= 2 and g_vk_cpu_off = 1: gpu.c skips slow CPU polygon
  *    rasterization while keeping native 1MB VRAM updated for texture/CLUT reads.
  *  - Records PS1 primitives per display buffer (buf 0: y<240, buf 1: y>=240,
- *    buf 2: interp replay target) and executes them on PICA200 inside C3D_FrameBegin.
+ *    the picture in between is the next one, moved by the chip: c3d_mid_set) and executes them on PICA200 inside C3D_FrameBegin.
  *  - Uses a 48-slot LRU cache of 256x256 GPU_RGBA5551 Morton-tiled textures in
  *    linear FCRAM with per-page and per-CLUT-row dirty generation tracking.
  *  - Uses PICA200 hardware TEVSCALE_2 for exact PS1 0..2x color modulation,
@@ -50,14 +50,19 @@ int g_vk_cpu_off = 0;
 #define TEX_LINEAR_RESERVE (6u * 1024u * 1024u)
 #define TEX_RECENT_FRAMES 4         /* a slot used this recently is not evicted while the cache can grow */
 #define REP_CACHE_SLOTS 24      /* texture pack / HD portrait cache */
-#define NUM_SLOTS       3       /* 0: y<240, 1: y>=240, 2: interp target */
+#define NUM_SLOTS       2       /* 0: y<240, 1: y>=240 */
 
 /* Vertex format matching psx.v.pica */
 typedef struct {
     float x, y, z, w;
     float u, v;
     uint32_t color;             /* 0xAABBGGRR (GPU_UNSIGNED_BYTE x 4) */
+    /* how it moves in an in-between picture (psx.v.pica): az 0: not at all; A_3D: a point of the world, its
+     * depth in w; > 0: a sprite's corner, as its anchor ax, ay at the depth az; A_PLAYER: with the player */
+    float ax, ay, az;
 } PsxVertex;
+#define A_3D (-1.0f)
+#define A_PLAYER (-2.0f)
 
 typedef struct {
     uint32_t first_vert;
@@ -99,7 +104,10 @@ typedef struct {
     /* what it samples: page columns (row << 4 | column) and palette rows; and what was taken early */
     uint32_t   pages, cluts[16];
     bool       any_early;
-    int16_t    early_at[128];       /* a hash of the batches taken early: index + 1 */
+    uint32_t   serial;              /* another each time it starts over */
+    /* the in-between picture: the drawing offset of what moves (the same for all of it, or none is made) */
+    bool       moves, no_mid;
+    float      ox, oy;
 } CmdSlot;
 
 enum { D_OFF, D_SOLID, D_FLAT, D_WIPE };    /* DrawBatch.depth: no depth; tested, written; written; the buffer emptied */
@@ -159,30 +167,28 @@ static bool pres_kept;                  /* the picture shown last may be shown a
 
 static DVLB_s *g_dvlb = NULL;
 static shaderProgram_s g_prog;
-static int g_uloc_proj = -1;
+static int g_uloc_proj = -1, g_uloc_mid = -1, g_uloc_centre = -1, g_uloc_player = -1, g_uloc_on = -1;
 static C3D_AttrInfo g_attr;
 static C3D_BufInfo  g_buf;
 
 static CmdSlot  g_slots[NUM_SLOTS];
-static CmdSlot  g_half;                 /* the in-between picture's second half, when the GPU worker records it (target 2) */
-static bool     g_half_clear;           /* ... it began with a clear of the whole buffer */
-static Gp0State g_st[3];
-static __thread int g_cur_target = 0;   /* 0 = main, 1 = interp; per thread: the game's thread records 0, the presentation thread the replay's 1 */
+static Gp0State g_st[2];
+static __thread int g_cur_target = 0;   /* 0 = main, 1 = interp; (gpu.c sets it; what is recorded is always 0's) */
 static int      g_scale = 2;
 
 /* Display info captured at vkr_vblank */
 static int g_disp_shown = 0;
 static int g_disp_x = 0, g_disp_y = 0, g_disp_w = 320, g_disp_h = 240;
 static int g_present_slot = 0;      /* slot to draw on top screen */
-static int g_interp_ready = 0;      /* 1 if interp slot 2 has a picture */
-static int g_use_interp_slot = 0;
-static int g_interp_src;            /* the recorded slot the in-between picture is a redraw of */
+/* the in-between picture (c3d_mid_set): the next one, already recorded, with the camera moved by the chip */
+static struct {
+    bool ready, use;                /* made for the VBlank after this one; to be shown now */
+    int src;                        /* the recorded slot it shows */
+    float m[3][4];                  /* (x - cx) z, (y - cy) z, z, 1 -> its x and y times z, z */
+    float cx, cy, px, py;           /* the projection's centre, without the drawing offset; the player's own step */
+} g_mid;
 
-/* work the game's thread hands to the presentation thread (c3d_defer): it runs there after the
- * thread has drawn the frame it was given. NULL when none is pending. */
-static void (*g_rt_deferred)(void);
 static bool g_rt_on;               /* the presentation thread runs (rt_start) */
-static LightEvent g_rt_replay;     /* see c3d_replay_wait */
 
 /* VRAM dirty generation tracking */
 static uint32_t g_vram_page_gen[16][2];
@@ -229,6 +235,8 @@ typedef struct {
     bool top_draw;                  /* a picture to draw (else only the clear) */
     uint32_t clear_color;
     int disp_x, disp_y, disp_w, disp_h, scale;
+    bool mid;                       /* an in-between picture: moved by these (g_mid), the offset in the centre */
+    float mm[3][4], cx, cy, px, py;
     /* HD overlay pieces: the quads and their rep cache slots */
     int hd_n;
     PsxVertex hd_q[MAX_HD_OVERLAY * 6];
@@ -770,14 +778,12 @@ static int rep_handle_slot(int handle) {
 
 /* ------------------------------------------------------------------ slot recording */
 static CmdSlot *active_slot_for_y(int y) {
-    if (g_cur_target == 1) return &g_slots[2];
-    if (g_cur_target == 2) return &g_half;
     return &g_slots[y >= 240 ? 1 : 0];
 }
 
 /* the frame shown draws from the recorded slot's own vertices (pres_copy shares the buffer
  * instead of copying ~200 KB a frame on the game's core). A slot that starts over while the shown
- * frame still draws from its buffer moves to the buffer nobody uses: g_vbuf holds the three slots'
+ * frame still draws from its buffer moves to the buffer nobody uses: g_vbuf holds the two slots'
  * buffers, the shown frame's and one more, so one is always free. Only the slot the shown frame
  * shares can need it, so two threads never look for it at once; the shown frame's pointer changes
  * only in prepare_frame, while no slot records. */
@@ -804,17 +810,17 @@ static void depth_start(CmdSlot *s) {
 /* it starts over: what it drew with is let go */
 static void slot_forget(CmdSlot *s) {
     s->pages = 0;
+    s->serial++;
+    s->moves = s->no_mid = false;
     memset(s->cluts, 0, sizeof s->cluts);
     if (!s->any_early) return;          /* (only slots 0 and 1, recorded by one thread) */
     s->any_early = false;
-    memset(s->early_at, 0, sizeof s->early_at);
     tex_unpin((uint8_t)(1u << (s - g_slots)));
 }
 
 static void slot_clear(CmdSlot *s, uint32_t clear_rgba) {
     depth_start(s);
     slot_forget(s);
-    if (s == &g_half) g_half_clear = true;
     slot_unshare(s);
     s->nverts = 0;
     s->nbatches = 0;
@@ -835,6 +841,12 @@ static void slot_prepare(CmdSlot *s) {
     s->depth = s->d_any ? D_FLAT : D_OFF;
     s->ext = 0;
     s->has_draw = true;
+}
+
+/* something that moves in an in-between picture was drawn with this offset */
+static inline void slot_moves(CmdSlot *s, float ox, float oy) {
+    if (!s->moves) { s->moves = true; s->ox = ox; s->oy = oy; }
+    else if (s->ox != ox || s->oy != oy) s->no_mid = true;
 }
 
 static void slot_push_tri(CmdSlot *s, const PsxVertex v[3],
@@ -979,6 +991,13 @@ static void record_polygon(Gp0State *st, const uint32_t *p, const VkXform *xf, i
             x = moved_coord(x, st->offx, xf->cx, xf->dx, xf->sx);
             y = moved_coord(y, st->offy, xf->cy, xf->dy, xf->sy);
         }
+        v[i].ax = v[i].ay = v[i].az = 0.0f;
+        if (prec && prec[i * 3 + 2] > 0.0f) v[i].az = A_3D;
+        else if (xf && xf->mz != 0.0f) {
+            v[i].ax = xf->cx + xf->dx;
+            v[i].ay = xf->cy + xf->dy;
+            v[i].az = xf->mz > 0.0f ? xf->mz : A_PLAYER;
+        }
         v[i].x = x + offx;
         v[i].y = y + offy;
         v[i].z = 0.0f;
@@ -1058,8 +1077,11 @@ static void record_polygon(Gp0State *st, const uint32_t *p, const VkXform *xf, i
         }
     }
 
-    for (int i = 0; i < nv; i++)
+    for (int i = 0; i < nv; i++) {
         v[i].y -= (float)slot_y;
+        v[i].ay -= (float)slot_y;
+        if (v[i].az != 0.0f) slot_moves(s, offx, offy - (float)slot_y);
+    }
 
     uint16_t clut_x = (uint16_t)((clut & 0x3Fu) << 4);
     uint16_t clut_y = (uint16_t)((clut >> 6) & 0x1FFu);
@@ -1163,10 +1185,17 @@ static void record_rect(Gp0State *st, const uint32_t *p, const VkXform *xf, int 
         if (x1 <= 0.0f || x0 >= 1024.0f || y1 <= -240.0f || y0 >= 512.0f) continue;
 
         const float z = s->d_any && nxf > 0 && xf[k].z > 0.0f ? depth_of(s, xf[k].z) : 0.0f;
-        PsxVertex v0 = { x0, y0, z, 1.0f, ua, va, col };
-        PsxVertex v1 = { x1, y0, z, 1.0f, ub, va, col };
-        PsxVertex v2 = { x0, y1, z, 1.0f, ua, vb, col };
-        PsxVertex v3 = { x1, y1, z, 1.0f, ub, vb, col };
+        float ax = 0, ay = 0, az = 0;
+        if (nxf > 0 && xf[k].mz != 0.0f) {
+            ax = xf[k].cx + xf[k].dx;
+            ay = xf[k].cy + xf[k].dy - (float)slot_y;
+            az = xf[k].mz > 0.0f ? xf[k].mz : A_PLAYER;
+            slot_moves(s, (float)st->offx, (float)(st->offy - slot_y));
+        }
+        PsxVertex v0 = { x0, y0, z, 1.0f, ua, va, col, ax, ay, az };
+        PsxVertex v1 = { x1, y0, z, 1.0f, ub, va, col, ax, ay, az };
+        PsxVertex v2 = { x0, y1, z, 1.0f, ua, vb, col, ax, ay, az };
+        PsxVertex v3 = { x1, y1, z, 1.0f, ub, vb, col, ax, ay, az };
         PsxVertex t0[3] = { v0, v1, v2 };
         PsxVertex t1[3] = { v1, v2, v3 };
         slot_push_tri(s, t0, tex_kind, (uint8_t)(tex && raw), (uint8_t)abe, (uint8_t)st->abr,
@@ -1417,10 +1446,6 @@ void vkr_upload(int x, int y, int w, int h, const uint16_t *vram) {
     (void)vram;
     if (w <= 0 || h <= 0) return;
 
-    /* Target 1 is the frame-interpolation replay copy: its VRAM is a snapshot of the
-     * main VRAM that was already uploaded; do NOT invalidate the texture cache here! */
-    if (g_cur_target == 1) return;
-
     /* Mark touched texpage columns and CLUT row segments dirty. */
     int x0 = x & 1023, y0 = y & 511;
     int columns = ((x0 & 63) + w + 63) / 64;
@@ -1480,16 +1505,37 @@ void vkr_upload(int x, int y, int w, int h, const uint16_t *vram) {
 
 void vkr_download(int x, int y, int w, int h, uint16_t *vram) { (void)x; (void)y; (void)w; (void)h; (void)vram; }
 void vkr_sync(int x, int y, int w, int h, uint16_t *vram) { (void)x; (void)y; (void)w; (void)h; (void)vram; }
-static void c3d_replay_wait(void);
 void vkr_display(uint32_t *out, int *w, int *h, int x, int y, int dw, int dh) {
     (void)out; (void)x; (void)y;
     if (w) *w = dw * g_scale;
     if (h) *h = dh * g_scale;
-    if (g_cur_target == 1) c3d_replay_wait();
-    if (g_cur_target == 1 && g_interp_ready) {
-        g_use_interp_slot = 1;
-        g_interp_ready = 0;
+    if (g_cur_target == 1 && g_mid.ready) {
+        g_mid.use = true;
+        g_mid.ready = false;
     }
+}
+
+/* The in-between picture of the next VBlank: the picture recorded in slot src, which the game shows after
+ * it, seen from the camera halfway (gpu.c gpu_interp_prepare): a point P of the first camera's is at
+ * m P + k in the second's; h: the projection's distance, ws: its width's scale, px, py: the player's own step.
+ * It costs the processor nothing but showing it: the vertices are the recorded ones, and the chip moves
+ * them.  With q = ((x - cx) z, (y - cy) z, z, 1), x and y on the screen, P = (qx / (ws h), qy / h, z). */
+void c3d_mid_set(int src, const float m[9], const float k[3], float h, float cx, float cy, float ws, float px, float py) {
+    const float s[3] = { h * ws, h, 1.0f };
+    for (int i = 0; i < 3; i++) {
+        g_mid.m[i][0] = m[i * 3] * s[i] / (ws * h);
+        g_mid.m[i][1] = m[i * 3 + 1] * s[i] / h;
+        g_mid.m[i][2] = m[i * 3 + 2] * s[i];
+        g_mid.m[i][3] = k[i] * s[i];
+    }
+    g_mid.cx = cx; g_mid.cy = cy;
+    g_mid.px = px; g_mid.py = py;
+    g_mid.src = src;
+    g_mid.ready = true;
+}
+static const CmdSlot *mid_slot(void) {      /* to be shown now, if there is one */
+    const CmdSlot *s = &g_slots[g_mid.src];
+    return g_mid.use && s->has_draw && s->nverts > 0 && !s->dirty_reset && s->moves && !s->no_mid ? s : NULL;
 }
 
 void vkr_vblank(int shown, int x, int y, int dw, int dh) {
@@ -1499,16 +1545,10 @@ void vkr_vblank(int shown, int x, int y, int dw, int dh) {
     g_disp_w = dw > 0 ? dw : 320;
     g_disp_h = dh > 0 ? dh : 240;
     g_present_slot = (y >= 240) ? 1 : 0;
-    g_use_interp_slot = 0;
+    g_mid.use = false;
 }
 
-void vkr_kick(int x, int y, int dw, int dh) {
-    (void)x; (void)dw; (void)dh;
-    if (g_cur_target == 1) {
-        g_interp_src = y >= 240;
-        g_interp_ready = 1;
-    }
-}
+void vkr_kick(int x, int y, int dw, int dh) { (void)x; (void)y; (void)dw; (void)dh; }
 
 int  vkr_window(int win, int kind, void *a, void *b) { (void)win; (void)kind; (void)a; (void)b; return 1; }
 void vkr_window_size(int win, int w, int h) { (void)win; (void)w; (void)h; }
@@ -1561,11 +1601,16 @@ bool c3d_gpu_init(void) {
     shaderProgramInit(&g_prog);
     shaderProgramSetVsh(&g_prog, &g_dvlb->DVLE[0]);
     g_uloc_proj = shaderInstanceGetUniformLocation(g_prog.vertexShader, "projection");
+    g_uloc_mid = shaderInstanceGetUniformLocation(g_prog.vertexShader, "midway");
+    g_uloc_centre = shaderInstanceGetUniformLocation(g_prog.vertexShader, "centre");
+    g_uloc_player = shaderInstanceGetUniformLocation(g_prog.vertexShader, "player");
+    g_uloc_on = shaderInstanceGetUniformLocation(g_prog.vertexShader, "midon");
 
     AttrInfo_Init(&g_attr);
     AttrInfo_AddLoader(&g_attr, 0, GPU_FLOAT, 4);         /* v0: x, y, z, w */
     AttrInfo_AddLoader(&g_attr, 1, GPU_FLOAT, 2);         /* v1: u, v */
     AttrInfo_AddLoader(&g_attr, 2, GPU_UNSIGNED_BYTE, 4); /* v2: r, g, b, a */
+    AttrInfo_AddLoader(&g_attr, 3, GPU_FLOAT, 3);         /* v3: how it moves in an in-between picture */
 
     for (int i = 0; i < NUM_VBUF; i++) {
         g_vbuf[i] = (PsxVertex *)linearAlloc(MAX_VERTS * sizeof(PsxVertex));
@@ -1611,9 +1656,8 @@ bool c3d_gpu_init(void) {
 }
 
 void c3d_reset_state(void) {
-    c3d_sync();   /* it clears g_slots[2], which the presentation thread may be writing */
-    g_rt_deferred = NULL;
-    if (g_rt_on) LightEvent_Signal(&g_rt_replay);   /* no replay is to run now */
+    c3d_sync();
+    g_mid.ready = g_mid.use = false;
     for (int i = 0; i < NUM_SLOTS; i++) {
         g_slots[i].nverts = 0;
         g_slots[i].nbatches = 0;
@@ -1862,26 +1906,6 @@ static int batch_textures(const DrawBatch *src, uint64_t need, uint8_t who, Draw
     return n;
 }
 
-static uint32_t early_hash(const DrawBatch *b) {
-    return ((uint32_t)b->tp_x >> 6 ^ (uint32_t)b->tp_y >> 4 ^ (uint32_t)b->tex_mode << 5 ^ (uint32_t)b->clut_x >> 4 ^
-            (uint32_t)b->clut_y * 5u ^ (uint32_t)b->abe << 6 ^ b->ext) & 127;
-}
-static bool early_same(const DrawBatch *a, const DrawBatch *b) {
-    return a->tex_mode == b->tex_mode && a->tp_x == b->tp_x && a->tp_y == b->tp_y && a->ext == b->ext && a->abe == b->abe &&
-           (a->tex_mode >= 2 || (a->clut_x == b->clut_x && a->clut_y == b->clut_y));
-}
-/* the batch of s taken early with the same page and palette, that has the pieces needed */
-static const DrawBatch *early_find(const CmdSlot *s, const DrawBatch *b, uint64_t need) {
-    if (!s->any_early) return NULL;
-    for (uint32_t h = early_hash(b), k = 0; k < 128 && s->early_at[(h + k) & 127]; k++) {
-        const DrawBatch *o = &s->batches[s->early_at[(h + k) & 127] - 1];
-        if (!early_same(o, b)) continue;
-        for (int i = 0; i < o->early - 1; i++) if (need & ~g_tex_cache[o->e[i].tslot].valid) return NULL;
-        return o;
-    }
-    return NULL;
-}
-
 /* does [a, a + an) meet [b, b + bn), both going round at size (a power of two)? */
 static inline bool meets(int a, int an, int b, int bn, int size) {
     return ((b - a) & (size - 1)) < an || ((a - b) & (size - 1)) < bn;
@@ -1932,9 +1956,6 @@ void c3d_before_write(int x, int y, int w, int h) {
             }
             b->early = (uint8_t)(1 + n);
             s->any_early = true;
-            uint32_t at = early_hash(b), t = 0;
-            while (t < 127 && s->early_at[(at + t) & 127] && !early_same(&s->batches[s->early_at[(at + t) & 127] - 1], b)) t++;
-            if (t < 127 && !s->early_at[(at + t) & 127]) s->early_at[(at + t) & 127] = (int16_t)(i + 1);
         }
     }
 }
@@ -1949,15 +1970,13 @@ static void pres_copy(PresSlot *d, const CmdSlot *src) {
     d->nverts = src->nverts;
     memset(g_tq, 0, sizeof g_tq);          /* a new frame's textures */
     memset(g_kinds, 0, sizeof g_kinds);
-    /* an in-between picture draws with what the picture it is a redraw of does */
-    const CmdSlot *of = src == &g_slots[2] ? &g_slots[g_interp_src] : NULL;
     for (uint32_t i = 0; i < src->nbatches; i++) {
         DrawBatch b = src->batches[i];
         if (b.vert_count == 0) continue;
         if (b.textured == 1) {
             const float *bx = src->uvbox[i];
             const uint64_t need = b.ext ? ~0ull : tex_box_pieces(bx[0], bx[1], bx[2], bx[3]);
-            const DrawBatch *early = b.early ? &src->batches[i] : of ? early_find(of, &b, need) : NULL;
+            const DrawBatch *early = b.early ? &src->batches[i] : NULL;
             DrawBatch out[2];
             int n;
             if (early) {
@@ -2007,7 +2026,7 @@ static const CmdSlot *pres_main;    /* the last one of the game's own shown: slo
 static bool pres_repeat(void) {
     const CmdSlot *slot = &g_slots[g_present_slot];
     const PresFrame *f = &g_pres;
-    if (g_use_interp_slot && g_slots[2].has_draw && g_slots[2].nverts > 0) return false;
+    if (mid_slot()) return false;
     return pres_kept && slot == pres_main && slot->dirty_reset && g_disp_shown && f->disp_x == g_disp_x &&
            f->disp_y == g_disp_y && f->disp_w == g_disp_w && f->disp_h == g_disp_h;
 }
@@ -2016,6 +2035,8 @@ static bool pres_repeat(void) {
 static void prepare_frame(int wide, int sync_draw, bool again) {
     PresFrame *f = &g_pres;
     static CmdSlot *last;
+    static const CmdSlot *copied;       /* what g_pres_top is a copy of */
+    static uint32_t c_serial, c_verts, c_batches;
     const bool keep = pres_kept && (again || pres_repeat());
     f->wide = wide;
     f->sync_draw = sync_draw;
@@ -2023,11 +2044,12 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
 
     CmdSlot *slot = &g_slots[g_present_slot];
     if (again && last) slot = last;
-    else if (g_use_interp_slot && g_slots[2].has_draw && g_slots[2].nverts > 0) slot = &g_slots[2];
+    const bool mid = !again && mid_slot();
+    if (mid) slot = &g_slots[g_mid.src];
     if (!again) {
-        g_use_interp_slot = 0;
+        g_mid.use = false;
         last = slot;
-        if (slot == &g_slots[2]) { mid_frames++; mid_draws += slot->nbatches; }
+        if (mid) { mid_frames++; mid_draws += slot->nbatches; }
     }
 
     if (!keep) {
@@ -2037,6 +2059,14 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
         f->disp_w = g_disp_w;
         f->disp_h = g_disp_h;
         f->scale = g_scale;
+        f->mid = mid;
+        if (mid) {
+            memcpy(f->mm, g_mid.m, sizeof f->mm);
+            f->cx = g_mid.cx + slot->ox;
+            f->cy = g_mid.cy + slot->oy;
+            f->px = g_mid.px;
+            f->py = g_mid.py;
+        }
     }
     f->dark = view_dark;
     f->hold = view_hold;
@@ -2055,12 +2085,16 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
     f->top_draw = g_disp_shown && slot->has_draw && slot->nverts > 0;
     f->hd_n = 0;
     pres_kept = f->top_draw;
-    if (slot != &g_slots[2]) pres_main = slot;
+    if (!mid) pres_main = slot;
     if (!f->top_draw) {
         g_stat_draws = g_stat_verts = 0;
         return;
     }
-    pres_copy(&g_pres_top, slot);
+    /* shown in between already, and nothing drawn since: the copy is the same */
+    if (copied != slot || c_serial != slot->serial || c_verts != slot->nverts || c_batches != slot->nbatches) {
+        pres_copy(&g_pres_top, slot);
+        copied = slot; c_serial = slot->serial; c_verts = slot->nverts; c_batches = slot->nbatches;
+    }
     if (label >= 0) g_tex_cache[label].pins |= P_SHOWN;
     g_stat_draws = (int)slot->nbatches;
     g_stat_verts = (int)slot->nverts;
@@ -2091,12 +2125,12 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
         memcpy(&f->hd_q[f->hd_n * 6], q, sizeof q);
         f->hd_slot[f->hd_n++] = rs;
     }
-    if (!again) slot->dirty_reset = true;
+    if (!again && !mid) slot->dirty_reset = true;
 }
 
 static void use_verts(const PsxVertex *v) {
     BufInfo_Init(&g_buf);
-    BufInfo_Add(&g_buf, v, sizeof(PsxVertex), 3, 0x210);
+    BufInfo_Add(&g_buf, v, sizeof(PsxVertex), 4, 0x3210);
     C3D_SetBufInfo(&g_buf);
 }
 
@@ -2131,6 +2165,12 @@ static void draw_scene_at(C3D_RenderTarget *rt, int sw, int vp_x, int vp_w, floa
     const float down_p = (float)(down * f->disp_h) / 240.0f;        /* in the picture's own lines */
     onto(rt, vp_x, vp_w, left, left + (float)width, (float)local_y - down_p, (float)(local_y + f->disp_h) - down_p);
     if (!f->top_draw || slot->nverts == 0) return;
+    if (f->mid) {
+        for (int i = 0; i < 3; i++) C3D_FVUnifSet(GPU_VERTEX_SHADER, g_uloc_mid + i, f->mm[i][0], f->mm[i][1], f->mm[i][2], f->mm[i][3]);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_uloc_centre, f->cx, f->cy, 0.0f, 0.0f);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_uloc_player, f->px, f->py, 0.0f, 0.0f);
+        C3D_BoolUnifSet(GPU_VERTEX_SHADER, g_uloc_on, true);
+    }
     use_verts(slot->verts);
     C3D_AlphaTest(true, GPU_GREATER, 0);
 
@@ -2208,6 +2248,7 @@ static void draw_scene_at(C3D_RenderTarget *rt, int sw, int vp_x, int vp_w, floa
     }
 
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    if (f->mid) C3D_BoolUnifSet(GPU_VERTEX_SHADER, g_uloc_on, false);
 
     /* HD overlay pieces (redrawn portraits) on top at full resolution */
     if (f->hd_n > 0 && g_ov_n + f->hd_n * 6 <= OV_VERTS) {
@@ -2476,127 +2517,6 @@ static Thread g_rt;
 static LightEvent g_rt_work, g_rt_idle;
 static volatile bool g_rt_quit;
 static bool g_rt_tried;
-/* signalled while no replay handed to the presentation thread (c3d_defer) is still to run.
- * Whether the in-between picture is shown (vkr_display) waits for it: on another core than the
- * one that hands it over, the replay may not have run yet where, on the same core, its higher
- * priority had always run it first. */
-
-/* Work to run on the presentation thread after it has drawn the frame it was given (the
- * interpolated frame's replay, gpu.c), or at once on the caller's thread when there is none. */
-void c3d_defer(void (*fn)(void)) {
-    if (!g_rt_on) {
-        fn();
-        return;
-    }
-    LightEvent_Clear(&g_rt_replay);
-    g_rt_deferred = fn;
-}
-
-/* the second half of the in-between picture (gpu.c interp_vk_replay). g_half_open: 0 none, or
- * somebody's already; 1 to be taken. Who takes it runs it to the end and waits for nobody, so the
- * presentation thread's wait for the worker (split_join) always ends. */
-int g_interp_split = 1;             /* the in-between picture is drawn in two halves, on two cores */
-static void (*g_split_fn)(void);
-static int g_half_open;
-static bool g_half_done;                /* the worker has recorded it */
-static LightEvent g_split_done;
-void c3d_replay_split(void (*fn)(void)) {
-    if (!g_rt_on) return;
-    if (!g_half.verts) {
-        g_half.verts = (PsxVertex *)malloc(MAX_VERTS * sizeof(PsxVertex));
-        if (!g_half.verts) return;
-        LightEvent_Init(&g_split_done, RESET_ONESHOT);
-    }
-    g_split_fn = fn;
-    g_half_done = false;
-    __atomic_store_n(&g_half_open, 1, __ATOMIC_RELEASE);
-}
-int c3d_replay_split_take(void) {
-    int one = 1;
-    /* (0 with none offered: c3d_replay_split could not, so the caller does it all) */
-    if (!g_half.verts || !g_rt_on) return 1;
-    return __atomic_compare_exchange_n(&g_half_open, &one, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-}
-static void split_help(void) {
-    if (!__atomic_load_n(&g_half_open, __ATOMIC_ACQUIRE) || !c3d_replay_split_take()) return;
-    int o = g_cur_target;
-    g_cur_target = 2;
-    g_half.nverts = g_half.nbatches = 0;
-    depth_start(&g_half);
-    g_half_clear = false;
-    g_split_fn();
-    g_cur_target = o;
-    __atomic_store_n(&g_half_done, true, __ATOMIC_RELEASE);
-    LightEvent_Signal(&g_split_done);
-}
-void c3d_replay_split_join(void) {
-    while (!__atomic_load_n(&g_half_done, __ATOMIC_ACQUIRE) && !port_closing) LightEvent_WaitTimeout(&g_split_done, 1000000);
-    if (!g_half_done) return;
-    CmdSlot *s = &g_slots[2];
-    if (g_half_clear) slot_clear(s, g_half.clear_color);
-    else if (g_half.nbatches) slot_prepare(s);
-    if (!s->verts || !g_half.nbatches) return;
-    uint32_t nv = g_half.nverts, i = 0;
-    if (s->nverts + nv > MAX_VERTS) nv = (MAX_VERTS - s->nverts) / 3 * 3;
-    memcpy(&s->verts[s->nverts], g_half.verts, nv * sizeof(PsxVertex));
-    if (g_half.d_any && s->d_any) {     /* its depths go on from the first half's: the layers, and later wins */
-        const float k = 1.0f + (float)s->d_seq * D_STEP;
-        PsxVertex *v = &s->verts[s->nverts];
-        for (uint32_t j = 0; j < nv; j++) {
-            if (v[j].z >= 0.0f) continue;
-            float t = v[j].z * -(float)D_LAYERS;
-            int l = (int)t;
-            float q = (t - (float)l) * k;
-            l += s->d_layer;
-            v[j].z = -((float)(l < D_LAYERS ? l : D_LAYERS - 1) + (q > 0.999f ? 0.999f : q)) / D_LAYERS;
-        }
-    }
-    if (s->nbatches > 0) {      /* the first goes on from the last one of the first half (slot_push_tri) */
-        DrawBatch *b = &s->batches[s->nbatches - 1];
-        const DrawBatch *h = &g_half.batches[0];
-        if (b->textured == h->textured && b->raw == h->raw && b->depth == (h->depth == D_OFF && s->d_any ? D_FLAT : h->depth) && b->ext == h->ext && b->abe == h->abe && (!h->abe || b->abr == h->abr) &&
-            b->clip_x0 == h->clip_x0 && b->clip_y0 == h->clip_y0 && b->clip_x1 == h->clip_x1 && b->clip_y1 == h->clip_y1 &&
-            (h->textured == 0 ||
-             (h->textured == 1 && b->tex_mode == h->tex_mode && b->tp_x == h->tp_x && b->tp_y == h->tp_y &&
-              (h->tex_mode >= 2 || (b->clut_x == h->clut_x && b->clut_y == h->clut_y))) ||
-             (h->textured == 2 && b->rep_slot == h->rep_slot))) {
-            float *bx = s->uvbox[s->nbatches - 1];
-            const float *hx = g_half.uvbox[0];
-            b->vert_count += h->vert_count;
-            if (hx[0] < bx[0]) bx[0] = hx[0];
-            if (hx[1] > bx[1]) bx[1] = hx[1];
-            if (hx[2] < bx[2]) bx[2] = hx[2];
-            if (hx[3] > bx[3]) bx[3] = hx[3];
-            i = 1;
-        }
-    }
-    for (; i < g_half.nbatches && s->nbatches < MAX_BATCHES; i++) {
-        DrawBatch *b = &s->batches[s->nbatches];
-        *b = g_half.batches[i];
-        if (b->depth == D_OFF && s->d_any) b->depth = D_FLAT;
-        if (b->first_vert + b->vert_count > nv) break;
-        b->first_vert += s->nverts;
-        memcpy(s->uvbox[s->nbatches++], g_half.uvbox[i], sizeof s->uvbox[0]);
-    }
-    s->nverts += nv;
-}
-static void c3d_replay_wait(void) {
-    if (!g_rt_on || threadGetCurrent() == g_rt || port_closing) return;
-    split_help();
-    if (LightEvent_TryWait(&g_rt_replay)) return;
-    LightEvent_Wait(&g_rt_replay);
-}
-
-/* the replay handed over before is done (it runs once its frame, already given to the
- * presentation thread, is drawn). gpu_interp_prepare waits for it before it writes the next one: only
- * one is kept, so a second one handed over before the first had started took its place, and the frame
- * record lent to the first (gpu.c's lent) never came back -- from there on the PS1 GPU's worker waited
- * 0.1 s at nearly every command it recorded there: the "freeze" seen as a cutscene run fast with START
- * went back to normal speed (console, 2026-12-22: 0.3 fps, gpuw 3.7 s). */
-void c3d_replay_finish(void) {
-    c3d_replay_wait();
-}
-
 static void rt_main(void *arg) {
     (void)arg;
     for (;;) {
@@ -2614,12 +2534,6 @@ static void rt_main(void *arg) {
         if (g_pres.sync_draw && C3D_FrameCounter(0) == g_present_vblank) C3D_FrameSync();
         g_present_vblank = C3D_FrameCounter(0);
         render_frame();
-        if (g_rt_deferred) {   /* the interp replay of the frame just drawn (gpu.c) */
-            void (*fn)(void) = g_rt_deferred;
-            g_rt_deferred = NULL;
-            fn();
-            LightEvent_Signal(&g_rt_replay);
-        }
     }
 }
 
@@ -2674,8 +2588,6 @@ static void rt_start(void) {
     s32 prio = g_main_prio;   /* (the first frame may be shown from the GPU worker) */
     LightEvent_Init(&g_rt_work, RESET_ONESHOT);
     LightEvent_Init(&g_rt_idle, RESET_ONESHOT);
-    LightEvent_Init(&g_rt_replay, RESET_STICKY);
-    LightEvent_Signal(&g_rt_replay);
     g_rt_quit = false;
     g_rt = threadCreate(rt_main, NULL, 64 * 1024, prio > 0x18 ? prio - 1 : prio, c3d_present_core, false);
     g_rt_on = g_rt != NULL;
@@ -2694,7 +2606,6 @@ void c3d_wake_for_close(void) {
     if (!g_rt_on) return;
     LightEvent_Signal(&g_rt_work);
     LightEvent_Signal(&g_rt_idle);
-    LightEvent_Signal(&g_rt_replay);
 }
 
 static void rt_stop(void) {
@@ -2714,7 +2625,7 @@ void c3d_present_frame(int wide, int sync_draw, bool again) {
     /* on the screen already, nothing over it: it stays (half the work, as up to 8.16) */
     if (!again && !view_hold && !view_hold_new && !view_below && g_pres.dark == view_dark && !g_pres.hold &&
         !g_pres.below && g_pres.wide == wide && pres_repeat()) {
-        g_use_interp_slot = 0;
+        g_mid.use = false;
         return;
     }
 

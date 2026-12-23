@@ -147,7 +147,7 @@ void gpu_thread_options(void) {
     gpu_thread_sync();                                /* (the worker reads them) */
     if (want & 2 && !made) {
         g_pgxp = 1;
-        gpu_interp_enable();                          /* (its memory, 4 MB, only once asked for) */
+        gpu_interp_enable();                          /* (its records, only once asked for) */
         made = g_interp;
         if (!made) LOGW("no memory for the in-between pictures");
     }

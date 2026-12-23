@@ -20,6 +20,7 @@ extern int c3d_present_core;        /* core3=1: 3, else 2 */
 void c3d_before_write(int x, int y, int w, int h);  /* gpu.c: a load, copy or fill is about to change VRAM there */
 void c3d_sync(void);                /* the frame handed over last is drawn */
 void c3d_wake_for_close(void);      /* port_closing was set: nobody waits any longer */
-void c3d_defer(void (*fn)(void));   /* runs fn on the presentation thread after it draws the frame it was given, or at once when there is none */
+/* the next VBlank's in-between picture: slot src's (0 or 1), from the camera halfway (c3d_renderer.c) */
+void c3d_mid_set(int src, const float m[9], const float k[3], float h, float cx, float cy, float ws, float px, float py);
 const u8 *c3d_top_pixels(void);
 const u16 *c3d_bottom_pixels(void);

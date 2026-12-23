@@ -1352,12 +1352,20 @@ static int vk_under;
 static VkRep vk_rep;              /* its texture pack image (vk_has_rep) */
 static int vk_has_rep;
 
+#ifdef __3DS__
+static int vk_player(const PgxpWord *t);    /* it stands at the player's anchor */
+#endif
 static void vk_sprite(const PgxpWord *t, float sx, float sy, int32_t x, int32_t y, int32_t clip0, int32_t clip1)
 {
     if (vk_nxf >= 0 && vk_nxf < 16)
         vk_xf[vk_nxf++] = (VkXform){ (float)sprite_cx(t), (float)(t->cy + S.offs_y), t->x, t->y, sx, sy, x, y,
                                      clip0, clip1, g_depth_margin > 0.0 && t->z > 0.0f && !IS_HUD(t->cx) &&
-                                     t->cx != MENU_CX ? t->z : 0.0f };
+                                     t->cx != MENU_CX ? t->z : 0.0f, 0.0f };
+#ifdef __3DS__
+    /* how it moves in an in-between picture (interp_tag): with the player, or as its anchor does */
+    if (vk_nxf > 0 && !IS_HUD(t->cx) && t->cx != MENU_CX)
+        vk_xf[vk_nxf - 1].mz = vk_player(t) ? -1.0f : t->z > 0.0f ? t->z : 0.0f;
+#endif
 }
 #endif
 
@@ -4657,7 +4665,7 @@ static void gp0_execute(const uint32_t *p)
 #include "port.h"                   /* port_closing: the program ends, no wait may hold it */
 #endif
 #ifdef __3DS__
-#define FR_WORDS (1 << 16)          /* 2 MB a record (a heavy frame has some 10000 words); a longer one gets no in-between picture */
+#define FR_WORDS 1                  /* nothing is redrawn from the words (c3d_mid_set): only the cameras are kept */
 #define JOB_WORDS 1                 /* the job has no copy of the words nor of VRAM: the record is lent, and the chip draws */
 #define JOB_VRAM 1
 #else
@@ -4673,7 +4681,7 @@ typedef struct {
     uint32_t gen, last;             /* gens of its first and last command */
     int n, full, player;
     Camera cam;
-    float px, py;                   /* the player's anchor on screen */
+    float px, py, pz;               /* the player's anchor on screen, and its depth */
     int16_t pcx, pcy;
     uint8_t state[sizeof(GpuState) - STATE_OFS];
     uint32_t w[FR_WORDS], a[FR_WORDS];
@@ -4927,6 +4935,12 @@ void gpu_rec_apply(const uint32_t *src)
 #define REC_PGEN player_gen
 #endif
 static InterpJob *job;
+#if defined(__3DS__) && VK_MAIN
+static int vk_player(const PgxpWord *t)
+{
+    return REC_PGEN + 3 >= anchor_gen && t->cx == REC_PMAP.cx && t->cy == REC_PMAP.cy;
+}
+#endif
 static uint16_t *interp_buf;        /* the in-between picture: a scratch copy of the upscaled VRAM */
 static uint16_t *interp_tags;       /* and of its tags (Target.tag) */
 static uint16_t *interp_lo;         /* and of its true colour (Target.lo) */
@@ -4935,49 +4949,18 @@ static uint32_t job_gen;            /* the next frame the in-between picture is 
 static int since_flip, last_y = -1, disp_y[2] = { -1, -1 }, ilog;
 
 #ifdef __3DS__
-/* The 3DS shows its frames from a thread of its own (c3d_defer): the replay runs there, after the
- * thread has drawn the frame it was given, so these hold what vkr_kick needs until then. */
-static int interp_kick_x, interp_kick_y, interp_kick_w, interp_kick_h;
-
-void c3d_defer(void (*fn)(void));   /* 3ds/c3d_renderer.c: runs fn on the presentation thread, or at once when there is none */
-void c3d_replay_finish(void);        /* ... and the one handed over before is done */
-
-/* the in-between picture in two halves. The presentation thread does it once it has drawn its
- * frame, and the two together went over a VBlank in the heaviest scenes, while the GPU worker did
- * nothing but wait for the picture (vkr_display). So the worker, when it gets there, takes the
- * second half if it has not been begun (c3d_replay_wait; one compare-and-swap decides who does it)
- * and records it apart; the presentation thread puts it after its own. */
-void c3d_replay_split(void (*fn)(void));    /* 3ds/c3d_renderer.c: fn: the second half, for who waits */
-int c3d_replay_split_take(void);            /* 1: it is the caller's (nobody has begun it) */
-void c3d_replay_split_join(void);           /* waits for it and puts it after what the caller recorded */
-extern int g_interp_split;                    /* isplit=0: never in halves */
-static void interp_half(void) { gpu_replayb_part(job, 3); }
-
-static void interp_vk_replay(void)
-{
-    int vk_o = vkr_enter(GPU_VK_SET);
-    vkr_target(GPU_VK_SET + 1);
-    vkr_upload(0, 0, 1024, 512, job->vram);
-    _Atomic int *lent = job->lent;
-    if (job->cut) {
-        gpu_replay_part(job, 1);
-        if (c3d_replay_split_take())        /* nobody has begun the rest: as before */
-            gpu_replay_part(job, 2);
-        else
-            c3d_replay_split_join();        /* the GPU worker has: its half goes after this one */
-    } else
-        gpu_replay_part(job, 0);
-    if (lent)           /* the record it read may be written again */
-        atomic_fetch_sub_explicit(lent, 1, memory_order_acq_rel);
-    vkr_kick(interp_kick_x, interp_kick_y, interp_kick_w, interp_kick_h);
-    vkr_target(vk_o);
-}
+/* The 3DS's chip makes the in-between picture of the vertices it has for the next one */
+void c3d_mid_set(int src, const float m[9], const float k[3], float h, float cx, float cy, float ws, float px, float py);
 #endif
 
 static void frame_record(const uint32_t *p, uint32_t op)
 {
     FrameRec *r;
+#ifndef __3DS__
     int len, k;
+#else
+    (void)p;
+#endif
     if (!frec || !(op == 0x02 || (op >= 0x20 && op < 0x80) || (op >= 0xE1 && op <= 0xE6)))
         return;
     if ((op >> 5) == 2 && (op & 0x08))          /* polylines go on in polyline_word: not recorded */
@@ -5016,23 +4999,18 @@ static void frame_record(const uint32_t *p, uint32_t op)
         r->pcy = REC_PMAP.cy;
         r->px = (float)REC_PMAP.cx + REC_PMAP.dx;
         r->py = (float)REC_PMAP.cy + REC_PMAP.dy;
+        r->pz = REC_PMAP.z;
 #endif
     }
     r->last = anchor_gen;
+#ifdef __3DS__
+    r->n++;
+#else
     len = gp0_cmd_len(op);
     if (r->full || r->n + len > FR_WORDS) {
         r->full = 1;
         return;
     }
-#if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND)
-    /* lent to the replay (gpu_interp_prepare), which reads its first job->n words: those
-     * are not written over until it is done */
-    if (atomic_load_explicit(&r->lent, memory_order_acquire) && r->n < job->n) {
-        int spins = 0;      /* (never seen in testing: the replay is done long before) */
-        while (atomic_load_explicit(&r->lent, memory_order_acquire) && spins++ < 2000 && !port_closing)
-            svcSleepThread(50000);
-    }
-#endif
     const uint32_t pm = pgxp_words(op);
     for (k = 0; k < len; k++) {
         uint32_t a = cmd_addr[k];
@@ -5042,12 +5020,6 @@ static void frame_record(const uint32_t *p, uint32_t op)
             r->pw[r->n + k] = *pgw(k);
     }
     r->n += len;
-#ifdef __3DS__
-    r->hud |= hud_after;
-    if (!r->hud && r->ncut < FR_CUTS && r->n >= (r->ncut ? r->cut_n[r->ncut - 1] : 0) + FR_CUT) {
-        memcpy(r->cut_state[r->ncut], (uint8_t *)&S + STATE_OFS, sizeof r->state);
-        r->cut_n[r->ncut++] = r->n;
-    }
 #endif
 }
 
@@ -5193,10 +5165,6 @@ int gpu_interp_prepare(void)
     if (diff > 0.1f || dt > 600.0f || cur->cam.h != prev->cam.h || !inv3(cur->cam.r, ri))     /* a camera cut */
         return 0;
 
-#if VK_MAIN && defined(__3DS__)
-    c3d_replay_finish();    /* two in a row (as the fast forward ends): not over one still to run */
-#endif
-
     /* P' = Rm Rc^-1 (P - Tc) + Tm, with Rm, Tm halfway between the two cameras */
     for (k = 0; k < 9; k++)
         rm[k] = 0.5f * (cur->cam.r[k] + prev->cam.r[k]);
@@ -5220,14 +5188,26 @@ int gpu_interp_prepare(void)
         job->pdx = 0.5f * (prev->px - cur->px);
         job->pdy = 0.5f * (prev->py - cur->py);
     }
+#if VK_MAIN && defined(__3DS__)
+    float sx = job->pdx, sy = job->pdy;
+    if (job->pcx == INT16_MIN + 2) {    /* it moves as the camera does, like the others */
+        float x = cur->px, y = cur->py, z = cur->pz;
+        sx = sy = 0.0f;
+        if (cur->player && z > 0.0f) {
+            const float X = (x - job->ofx) / job->ws * z / job->h, Y = (y - job->ofy) * z / job->h, *m = job->m;
+            const float Z2 = m[6] * X + m[7] * Y + m[8] * z + job->k[2];
+            if (Z2 >= 16.0f) {
+                sx = job->ofx + (m[0] * X + m[1] * Y + m[2] * z + job->k[0]) / Z2 * job->h * job->ws - x;
+                sy = job->ofy + (m[3] * X + m[4] * Y + m[5] * z + job->k[1]) / Z2 * job->h - y;
+            }
+        }
+    }
+    c3d_mid_set(!b, job->m, job->k, job->h, job->ofx, job->ofy, job->ws, sx, sy);
+    job_gen = cur->gen;
+    return 0;
+#endif
     job->n = cur->n;
-#ifdef __3DS__      /* the replay reads the record itself (frame_record waits for it) */
-    job->wp = cur->w;
-    job->ap = cur->a;
-    job->pwp = cur->pw;
-    job->lent = (_Atomic int *)&cur->lent;
-    atomic_fetch_add_explicit(job->lent, 1, memory_order_acq_rel);
-#else
+#ifndef __3DS__
     {
         memcpy(job->w, cur->w, (size_t)cur->n * sizeof *job->w);
         memcpy(job->a, cur->a, (size_t)cur->n * sizeof *job->a);
@@ -5265,34 +5245,12 @@ int gpu_interp_prepare(void)
     job_gen = cur->gen;
 #if VK_MAIN
     if (g_vk) {     /* redrawn here into Vulkan's second renderer (the GPU draws it), no workers */
-#ifdef __3DS__
-        /* the 3DS draws its frames from a thread of its own: the replay runs there (c3d_defer),
-         * in parallel with the game, instead of here on the game's thread */
-        interp_kick_x = d.vram_x;
-        interp_kick_y = disp_y[!b];
-        interp_kick_w = d.width;
-        interp_kick_h = d.height;
-        job->cut = 0;
-        if (g_interp_split) {     /* the place to split it at, the nearest to the middle */
-            int best = -1;
-            for (k = 0; k < cur->ncut; k++)
-                if (cur->cut_n[k] < cur->n && (best < 0 || abs(2 * cur->cut_n[k] - cur->n) < abs(2 * cur->cut_n[best] - cur->n)))
-                    best = k;
-            if (best >= 0 && cur->n >= 4 * FR_CUT) {
-                job->cut = cur->cut_n[best];
-                memcpy(job->cut_state, cur->cut_state[best], sizeof job->cut_state);
-                c3d_replay_split(interp_half);
-            }
-        }
-        c3d_defer(interp_vk_replay);
-#else
         int vk_o = vkr_enter(GPU_VK_SET);
         vkr_target(GPU_VK_SET + 1);
         vkr_upload(0, 0, 1024, 512, job->vram);
         gpu_replay_run(job, 0, 1024);
         vkr_kick(d.vram_x, disp_y[!b], d.width, d.height);
         vkr_target(vk_o);
-#endif
         return 0;
     }
 #endif
