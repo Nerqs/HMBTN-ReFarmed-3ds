@@ -152,6 +152,7 @@ void disc_ahead_stop(void) {
 }
 
 u32 disc_sectors_read;                      /* (for the log, as disc_kept_read) */
+u32 disc_missed, disc_missed_lba;           /* the pieces the SD card had to be asked for in time, the last one */
 static void settle(void) { if (busy) { LightEvent_Wait(&done); busy = false; } }
 
 /* is it in memory? If not it is asked for: a stream's sector may come a little later (cdrom.c) */
@@ -160,6 +161,8 @@ bool disc_ahead_ready(u32 lba) {
     if (busy && LightEvent_TryWait(&done)) busy = false;
     if (busy) return false;
     if (has(&piece[!now], lba)) return true;
+    disc_missed++;
+    disc_missed_lba = lba;
     ask(lba);
     return false;
 }
@@ -176,7 +179,7 @@ int disc_ahead_read(FILE *disc, FILE *patch, u32 lba, u8 *buf) {
     if (!k && !has(&piece[now], lba)) {
         settle();
         if (has(&piece[!now], lba)) now = !now;
-        else fill(&piece[now], lba, disc, patch);
+        else { disc_missed++; disc_missed_lba = lba; fill(&piece[now], lba, disc, patch); }
         if (!piece[now].n) return 0;
         if (reader && !quit) ask(piece[now].lba + piece[now].n);        /* the next one */
     }

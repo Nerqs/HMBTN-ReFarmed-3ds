@@ -368,6 +368,12 @@ static void update_stats(int frame) {
                 (int)(int32_t)MEM_R32(0x80061EC8u), (int)(int32_t)MEM_R32(0x80061ED0u));      /* the kind of area, the camera's place */
         if (len < (int)sizeof row) sd_line(SD_PERF, row, len);
     }
+    extern u32 disc_sectors_read, disc_missed, disc_missed_lba;
+    static u32 last_sectors, last_missed;
+    if (cd > 4 && platform_3d_scene())              /* the world stood still for the disc: what was it? */
+        LOGI("disc: %.1f ms a frame at frame %d, %lu sectors, %lu pieces asked for late, the last at %lu", cd, frame,
+             (unsigned long)(disc_sectors_read - last_sectors), (unsigned long)(disc_missed - last_missed), (unsigned long)disc_missed_lba);
+    last_sectors = disc_sectors_read; last_missed = disc_missed;
 #ifdef GPU_PROFILE
     profile(frame, n);
 #endif
