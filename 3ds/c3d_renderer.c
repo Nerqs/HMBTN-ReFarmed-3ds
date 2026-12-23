@@ -855,6 +855,13 @@ static inline void slot_moves(CmdSlot *s, float ox, float oy) {
     else if (s->ox != ox || s->oy != oy) s->no_mid = true;
 }
 
+/* a plain box over all of the game's 320 columns (a fade) covers the sides of a race too */
+static void race_sides(float *x0, float *x1) {
+    if (*x0 > 0.0f || *x1 < 320.0f || !g_race_wide || !flat_race()) return;
+    if (*x0 > -RACE_SIDE) *x0 = -RACE_SIDE;
+    if (*x1 < 320 + RACE_SIDE) *x1 = 320 + RACE_SIDE;
+}
+
 /* room for n more corners, drawn like this: in the last batch if it is drawn the same, or a new one.
  * *box: its UV box (tex_box_pieces), to be widened by them. NULL: no room. */
 static PsxVertex *slot_room(CmdSlot *s, uint32_t n,
@@ -1099,6 +1106,11 @@ static void record_polygon(Gp0State *st, const uint32_t *p, const VkXform *xf, i
         }
     }
 
+    if (quad && !tex && v[0].x == v[2].x && v[1].x == v[3].x) {
+        race_sides(&v[0].x, &v[1].x);
+        v[2].x = v[0].x; v[3].x = v[1].x;
+    }
+
     bool moves = false;
     for (int i = 0; i < nv; i++) {
         v[i].y -= (float)slot_y;
@@ -1206,7 +1218,9 @@ static void record_rect(Gp0State *st, const uint32_t *p, const VkXform *xf, int 
         y0 += (float)st->offy - (float)slot_y;
         y1 += (float)st->offy - (float)slot_y;
 
-        if (x1 <= 0.0f || x0 >= 1024.0f || y1 <= -240.0f || y0 >= 512.0f) continue;
+        if (!tex) race_sides(&x0, &x1);
+        if (x1 <= 0.0f && (x1 <= -RACE_SIDE || !g_race_wide || !flat_race())) continue;
+        if (x0 >= 1024.0f || y1 <= -240.0f || y0 >= 512.0f) continue;
 
         const float z = s->d_any && nxf > 0 && xf[k].z > 0.0f ? depth_of(s, xf[k].z) : 0.0f;
         float ax = 0, ay = 0, az = 0;
@@ -2291,10 +2305,13 @@ static void draw_scene_at(C3D_RenderTarget *rt, int sw, int vp_x, int vp_w, floa
         /* the drawing area, and the columns a menu tile's copy may draw to */
         if (b->clip_x0 != last_cx0 || b->clip_y0 != last_cy0 ||
             b->clip_x1 != last_cx1 || b->clip_y1 != last_cy1) {
+            /* a race: what is drawn in all of the game's 320 columns goes on at the sides */
+            const bool open = f->wide == 2 && b->clip_x0 <= f->disp_x * f->scale && b->clip_x1 >= (f->disp_x + f->disp_w) * f->scale;
+            const int32_t c0 = b->clip_x0 - (open ? RACE_SIDE * f->scale : 0), c1 = b->clip_x1 + (open ? RACE_SIDE * f->scale : 0);
             int32_t left_s = (int32_t)lroundf(left * (float)f->scale);
             int32_t width_s = width * f->scale;
-            int sy0 = sw - (vp_x + (int)(((int32_t)(b->clip_x1 - left_s) * vp_w + width_s / 2) / width_s));
-            int sy1 = sw - (vp_x + (int)(((int32_t)(b->clip_x0 - left_s) * vp_w + width_s / 2) / width_s));
+            int sy0 = sw - (vp_x + (int)(((c1 - left_s) * vp_w + width_s / 2) / width_s));
+            int sy1 = sw - (vp_x + (int)(((c0 - left_s) * vp_w + width_s / 2) / width_s));
             int sx0 = 240 - (int)(((int32_t)(b->clip_y1 - local_y) * 240) / f->disp_h) - down;
             int sx1 = 240 - (int)(((int32_t)(b->clip_y0 - local_y) * 240) / f->disp_h) - down;
             int y_min = sw - (vp_x + vp_w);
@@ -2532,8 +2549,9 @@ static void render_frame(void) {
     g_ov_n = 0;
     if (f->top_draw) GSPGPU_FlushDataCache(g_pres_top.verts, g_pres_top.nverts * sizeof(PsxVertex));
 
-    if (f->hold_new) draw_scene(g_hold_target, 400, vp_x, vp_w, f->disp_x, f->disp_w);
-    if (!f->hold) draw_scene(g_top_target, 400, vp_x, vp_w, f->disp_x, f->disp_w);
+    const int side = f->wide == 2 ? RACE_SIDE : 0, left = f->disp_x - side, width = f->disp_w + side * 2;
+    if (f->hold_new) draw_scene(g_hold_target, 400, vp_x, vp_w, left, width);
+    if (!f->hold) draw_scene(g_top_target, 400, vp_x, vp_w, left, width);
     if (f->hold || f->dark) {
         if (f->hold) C3D_RenderTargetClear(g_top_target, C3D_CLEAR_ALL, 0x000000FFu, 0);
         onto(g_top_target, 0, 400, 0, 400, 0, 240);
@@ -2568,7 +2586,7 @@ static void render_frame(void) {
     }
     if (f->below) {                     /* the game's own menu: the middle 320 of a wide picture's 400 columns */
         const char *s = below_button;
-        if (f->wide) {
+        if (f->wide == 1) {
             const int l = f->disp_x + f->disp_w / 10, w = f->disp_w - f->disp_w / 5, d = f->down;
             draw_scene_at(g_bot_target, 320, 0, 320, (float)l, w, d, false, 0, 0, 0, 0);
             if (d > 0) {                /* above it the pattern goes on: it is the same 48 lines down and 48 dots right, */

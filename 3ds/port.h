@@ -26,6 +26,7 @@ void gpu_thread_summary(void);                      /* its waits, a line in the 
 void gpu_thread_start(void);
 void gpu_thread_stop(void);
 void gpu_thread_sync(void);                        /* wait until everything queued is drawn */
+extern int g_race_wide;                            /* fixes.c, racewide: the races over all 400 columns, else 320 in the middle */
 void gpu_thread_frame(int frame);                  /* end of a PS1 frame: show the picture */
 
 void gpu_thread_options(void);                     /* better3d, interp: as they are set now */

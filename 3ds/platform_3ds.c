@@ -153,6 +153,7 @@ bool platform_set_binding(const char *key, const char *val) {
     if (!strcmp(key, "fine")) { c3d_fine = atoi(val); return true; }
     if (!strcmp(key, "steady")) { c3d_steady = atoi(val); return true; }
     if (!strcmp(key, "sndcore")) { int c = atoi(val); if (c >= 1 && c <= 3) opt_sndcore = c; return true; }     /* the sound's core (snd_thread.c) */
+    if (!strcmp(key, "racewide")) { g_race_wide = atoi(val); return true; }
     if (!strcmp(key, "vpace")) { opt_vpace = atoi(val); return true; }
     if (!strcmp(key, "latemid")) { g_interp_after = atoi(val); return true; }    /* gpu.c */
     if (!strcmp(key, "ownflush")) { opt_ownflush = atoi(val); return true; }

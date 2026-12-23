@@ -49,19 +49,23 @@ static void display_hold(int *pic, int *hold) {
     *pic = picture_shown();
     *hold = wide_hold;
 }
-/* The horse and the dog race (GF_MG1, GF_MG4) are flat pictures made for 320 columns, without 3D: shown as they
- * are, not stretched over the 400 as the world before them */
-static bool flat_race(void) { const uint8_t scene = g_ram[0x5E39C]; return scene == 3 || scene == 11; }
+/* The horse and the dog race (GF_MG1, GF_MG4) are flat pictures made for 320 columns, without 3D: not
+ * stretched over the 400 as the world before them, but with 40 more columns at each side (racewide), or as they are */
+bool flat_race(void) { const uint8_t scene = g_ram[0x5E39C]; return scene == 3 || scene == 11; }
 
 static int display_wide(int pic, int hold) {
     static int was;                                   /* 1 the world, 2 a menu */
     GpuDisplay d;
     gpu_get_display(&d);
+    if (pic == 2) {                                   /* a race; a menu over it is wide like any other */
+        if (!d.is_24bit && !gpu_display_menu()) { was = 0; return 2; }
+        pic = 0;
+    }
     if (d.is_24bit || pic) was = 0;
     else if (gpu_display_menu()) was = 2;
     else if (hold > 0) was = 1;
     else if (was != 1) was = 0;
-    return was != 0;
+    return was != 0;                                  /* (2: c3d_present_frame) */
 }
 
 /* ------------------------------------------------------------------ the frame's end */
@@ -134,7 +138,7 @@ void gpu_thread_frame(int frame) {
     static u32 hurried_n;
     int pic, hold;
     display_hold(&pic, &hold);
-    pic |= flat_race();
+    if (!pic && flat_race()) pic = g_race_wide ? 2 : 1;
     /* run at full speed (loading, a scene skipped): one picture in 8 is enough */
     const bool skip = snd_hurried && (++hurried_n & 7) && !shot_due(frame);
     const uint32_t m[5] = { (uint32_t)pic, (uint32_t)hold, skip, snd_hurried, (uint32_t)frame };

@@ -9,8 +9,10 @@
 
 bool c3d_gpu_init(void);
 void c3d_gpu_shutdown(void);
-/* shows the frame: wide: over all 400 columns; sync_draw: not before the next VBlank; again: the
+/* shows the frame: wide: 1 over all 400 columns, 2 a flat race: 40 more of its columns at each side; sync_draw: not before the next VBlank; again: the
  * picture shown last once more */
+bool flat_race(void);               /* gpu_thread.c */
+#define RACE_SIDE 40
 void c3d_present_frame(int wide, int sync_draw, bool again);
 /* dark 0-16; hold: the top screen keeps its picture; below: the game's goes to the bottom one */
 void c3d_view(int dark, bool hold, bool below);

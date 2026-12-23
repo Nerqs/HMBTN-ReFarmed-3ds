@@ -969,6 +969,24 @@ uint32_t bulk_feed_most(CPU *c, uint32_t most) {
 #define SMALL_START 0x801F1240u
 #define SMALL_ROOM 24000u
 
+/* The races in the wide picture (g_race_wide: 3DS, racewide): columns -40..359 of what the game draws in 320.
+ * Its backgrounds start up to a tile's width left of column 0, not always as far as -40. */
+#ifdef __3DS__
+int g_race_wide = 1;
+#else
+int g_race_wide;
+#endif
+#define RACE_SIDE 40
+uint32_t race_tile_left(uint32_t x, int w) {
+    return g_race_wide && (int32_t)x > -RACE_SIDE ? x - (uint32_t)w : x;
+}
+
+/* the start's / finish's line, 64 wide, its middle this far from the screen's: seen up to 160 + 32, and the side */
+uint32_t race_line_seen(uint32_t from_middle, uint32_t seen) {
+    const int32_t d = (int32_t)from_middle;
+    return g_race_wide ? d > -(192 + RACE_SIDE) && d < 192 + RACE_SIDE : seen;
+}
+
 void small_draw_room(void) {
     MEM_W32(FRAME_SET_A + 300, SMALL_START);
     MEM_W32(FRAME_SET_A + 296, SMALL_ROOM);

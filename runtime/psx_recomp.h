@@ -266,6 +266,8 @@ void p2view_frame(CPU *c);      /* entry of the farm's frame: run once more for 
 extern int g_view2_run;         /* ... while that run goes */
 void p2_tick_begin(void);
 void cheats_tick(void);
+uint32_t race_tile_left(uint32_t x, int w);     /* fixes.c: the races in the wide picture */
+uint32_t race_line_seen(uint32_t from_middle, uint32_t seen);
 uint32_t farm_score_berries(uint32_t score);    /* fixes.c: the summary page's farm score */
 void first_house_cabinet(void);                 /* ... the first house's boxes open the cabinet */
 void small_draw_room(void);                     /* ... more room for the 2D drawing */

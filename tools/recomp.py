@@ -901,6 +901,17 @@ MODULE_ENTRY_HOOKS['GF_FARM'][0x800F87AC] = 'pile_amount_draw(c);'
 # read next (800FAE2C, a0 the pad), its frame done (800FB094), its places drawn (800FAD84)
 MODULE_SITE_HOOKS['GF_FARM'].update({0x800FAE2C: 'pile_window_input(c);', 0x800FB094: 'pile_window_restore();',
                                      0x800FAD84: 'pile_window_draw(c);'})
+# The horse and the dog race in the wide picture (racewide, runtime/fixes.c): 40 more columns at each side.
+# GF_MG1 800BA808 / GF_MG4 800BABD8 draw the ground (tiles 64 wide) and the stands over it (76 wide) from s0 / t0
+# on: one tile more at the left when there is a gap; and the start's and the finish's line, tested against
+# the middle +- 191, up to 40 further away. Only what is drawn: the race itself is worked out elsewhere.
+MODULE_SITE_HOOKS['GF_MG1'] = {0x800BA8A4: 'R[16] = race_tile_left(R[16], 64);', 0x800BA964: 'R[16] = race_tile_left(R[16], 76);',
+                               0x800BA9D4: 'R[2] = race_line_seen(R[18], R[2]);',
+                               0x800BAA70: 'R[2] = race_line_seen(R[18] - 2048u, R[2]);'}
+MODULE_SITE_HOOKS['GF_MG4'] = {0x800BAC6C: 'R[8] = race_tile_left(R[8], 64);', 0x800BAD54: 'R[8] = race_tile_left(R[8], 76);',
+                               0x800BADF0: 'R[2] = race_line_seen(R[3], R[2]);', 0x800BAE0C: 'R[2] = race_line_seen(R[3], R[2]);',
+                               0x800BAF2C: 'R[2] = race_line_seen(R[6] - R[7], R[2]);',
+                               0x800BAF48: 'R[2] = race_line_seen(R[6] - R[7], R[2]);'}
 MODULE_TEXT_HOOKS = {'saveload': (0x8001AC10, 'R[6] = memcard_text(R[6]);')}
 
 
