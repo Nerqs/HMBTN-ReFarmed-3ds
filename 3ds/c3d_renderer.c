@@ -2463,6 +2463,8 @@ bool __wrap_gspPresentBuffer(unsigned scr, unsigned swap, const void *a, const v
 /* (the GSP event thread, at each VBlank of the top screen) */
 volatile u64 c3d_vblank_tick;            /* when the top screen's last VBlank was */
 volatile u32 c3d_repeats;                /* refreshes that showed the picture of the one before once more */
+static volatile u32 t3_vblanks;
+static LightEvent t3_tick;
 static void t3_vblank(void *arg) {
     c3d_vblank_tick = svcGetSystemTick();
     if (t3_target >= 0) {
@@ -2475,11 +2477,19 @@ static void t3_vblank(void *arg) {
         LightLock_Unlock(&t3_lock);
     }
     if (t3_vb_cb) t3_vb_cb(arg);
+    t3_vblanks++;
+    LightEvent_Signal(&t3_tick);
+}
+/* The next VBlank, as C3D_FrameSync, but not for ever: when the HOME button is pressed citro3d stops counting VBlanks before our
+ * own hook has waited for the drawing to end (on_apt), and that then waited for a VBlank that never came: the console hung. */
+static void frame_sync(void) {
+    const u32 from = t3_vblanks;
+    for (int n = 0; n < 2 && t3_vblanks == from && !port_closing; n++) LightEvent_WaitTimeout(&t3_tick, 20000000);
 }
 void __real_gspSetEventCallback(GSPGPU_Event id, ThreadFunc cb, void *data, bool one);
 void __wrap_gspSetEventCallback(GSPGPU_Event id, ThreadFunc cb, void *data, bool one) {
     if (id == GSPGPU_EVENT_VBlank0 && cb && !one) {
-        if (!t3_vb_cb) LightLock_Init(&t3_lock);
+        if (!t3_vb_cb) { LightLock_Init(&t3_lock); LightEvent_Init(&t3_tick, RESET_ONESHOT); }
         t3_vb_cb = cb;
         cb = t3_vblank;
     }
@@ -2634,7 +2644,7 @@ static void rt_main(void *arg) {
         if (g_pres.sync_draw && (C3D_FrameCounter(0) == g_present_vblank ||
             /* the game keeps the screen's pace: each picture is drawn from a VBlank on, whatever its frame took, and so
              * they reach the screen evenly; one just late is not made to wait */
-            (platform_paced() && svcGetSystemTick() - c3d_vblank_tick > SYSCLOCK_ARM11 / 250))) C3D_FrameSync();
+            (platform_paced() && svcGetSystemTick() - c3d_vblank_tick > SYSCLOCK_ARM11 / 250))) frame_sync();
         g_present_vblank = C3D_FrameCounter(0);
         render_frame();
     }
