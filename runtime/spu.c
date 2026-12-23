@@ -769,9 +769,374 @@ void spu_dma_read(uint32_t *dst, int words)
     }
 }
 
+/* ------------------------------------------------------------------------------------ */
+/* many samples at once                                                                 */
+
+#if defined(__3DS__) || defined(SPU_BATCH)
+/* The same samples as spu_run's loop below, made one voice after another instead of one sample after
+ * another: between two steps of its envelope and two ADPCM blocks nothing of a voice changes but its
+ * place in the block.  Only while no interrupt of the sound unit is armed (the game would see it at
+ * another moment), and for voices that don't play what the unit itself writes to its RAM (the
+ * capture buffers, the reverb's area).  A silent voice (released, level 0) goes on through its
+ * blocks undecoded: only a key on makes it heard again, and that starts it anew. */
+#define BATCH 256
+static int16_t gauss4[256][4];               /* gauss_table by index: oldest, older, old, new */
+
+static void gauss4_make(void)
+{
+    for (int i = 0; i < 256; i++) {
+        gauss4[i][0] = gauss_table[0x0FF - i];
+        gauss4[i][1] = gauss_table[0x1FF - i];
+        gauss4[i][2] = gauss_table[0x100 + i];
+        gauss4[i][3] = gauss_table[0x000 + i];
+    }
+}
+
+/* how many of the next envelope clocks only count (env_step's inc each) and leave the level as it is */
+static uint32_t env_hold(const Voice *vc, uint32_t a1, uint32_t a2, uint32_t *inc_out)
+{
+    uint32_t rate, allbits = 0x7F, shift, inc;
+    int up_expo = 0;
+
+    *inc_out = 0;
+    switch (vc->phase) {
+    case PH_ATTACK:
+        if (vc->env >= 0x7FFF) return 0;
+        rate = (a1 >> 8) & 0x7F; up_expo = (int)(a1 >> 15);
+        break;
+    case PH_DECAY:
+        if (vc->env <= (int32_t)(((a1 & 0xF) + 1) * 0x800)) return 0;
+        rate = ((a1 >> 4) & 0xF) << 2; allbits = 0x7C;
+        break;
+    case PH_SUSTAIN:
+        rate = (a2 >> 6) & 0x7F; up_expo = (a2 >> 15) && !((a2 >> 14) & 1);
+        break;
+    default:
+        if (vc->env == 0) return ~0u;
+        rate = (a2 & 0x1F) << 2; allbits = 0x7C;
+        break;
+    }
+    shift = rate >> 2;
+    inc = shift > 11 ? (0x8000u >> (shift - 11)) : 0x8000u;
+    if (up_expo && vc->env > 0x6000) {
+        if (shift >= 11)      inc >>= 2;
+        else if (shift == 10) inc >>= 1;
+    }
+    if (inc == 0) {
+        if ((rate & allbits) == allbits)
+            return vc->env_counter & 0x8000u ? 0 : ~0u;
+        inc = 1;
+    }
+    *inc_out = inc;
+    return vc->env_counter >= 0x8000u ? 0 : (0x7FFFu - vc->env_counter) / inc;
+}
+
+/* decode_block for a silent voice: only where it goes on */
+static void pass_block(Voice *vc)
+{
+    vc->flags = (uint8_t)(S.ram[(uint32_t)vc->cur << 2] >> 8);
+    if ((vc->flags & 4) && !vc->ignore_loop)
+        vc->repeat = vc->cur;
+    vc->need_block = 0;
+}
+
+typedef struct { int32_t l[BATCH], r[BATCH], rl[BATCH], rr[BATCH]; } Mix;
+
+/* n samples of voice i added to m; their values in o (when keep: modulation, capture) */
+static void voice_batch(int i, int n, uint32_t pmon, uint32_t non, uint32_t eon, const int16_t *noise,
+                        const int32_t *prev, int32_t *o_out, int keep, Mix *m)
+{
+    Voice *vc = &S.voice[i];
+    const uint32_t a1 = VREG(i, 4), a2 = VREG(i, 5), vl = VREG(i, 0), vr = VREG(i, 1);
+    const int modulated = (pmon >> i) & 1, noisy = (non >> i) & 1, wet = (eon >> i) & 1;
+    const int sweeps = ((vl | vr) & 0x8000u) != 0;
+    uint32_t step = VREG(i, 2);
+    int at = 0;
+
+    if (step > 0x3FFF) step = 0x4000;
+    while (at < n) {
+        uint32_t inc, hold = env_hold(vc, a1, a2, &inc), len = (uint32_t)(n - at), ticks;
+        const int32_t env = vc->env;
+        int32_t o = 0;
+
+        if (vc->need_block) {
+            if (env == 0 && vc->phase == PH_RELEASE) pass_block(vc);
+            else decode_block(vc);
+        }
+        if (modulated) {
+            step = (uint32_t)((sx16(VREG(i, 2)) * (prev[at] + 0x8000)) >> 15) & 0xFFFF;
+            if (step > 0x3FFF) step = 0x4000;
+            len = 1;
+        }
+        if (sweeps) len = 1;
+        if (hold < len) len = hold + 1;              /* (the last one's clock steps the level) */
+        if (step && len > 1) {
+            uint32_t left = (28u << 12) - vc->counter;
+            if (step * len > left) len = (left + step - 1) / step;
+        }
+
+        if (env != 0) {
+            const int heard = !((quiet_voices >> i) & 1) && !(g_spu_effects_only && music_voice(i));
+            if (!heard || keep || noisy || (v_age[i] < MUSIC_LONG && v_age[i] + len >= MUSIC_LONG)) {
+                uint32_t c = vc->counter;
+                for (uint32_t k = 0; k < len; k++, c += step) {
+                    int32_t smp;
+                    if (noisy) smp = noise[at + (int)k];
+                    else {
+                        const int16_t *g = gauss4[(c >> 4) & 0xFF], *s = &vc->buf[c >> 12];
+                        smp = ((g[0] * s[0]) >> 15) + ((g[1] * s[1]) >> 15) + ((g[2] * s[2]) >> 15) + ((g[3] * s[3]) >> 15);
+                    }
+                    o = (smp * env) >> 15;
+                    if (o > 0x7FFF) o = 0x7FFF;
+                    if (keep) o_out[at + (int)k] = o;
+                    if (v_age[i] < MUSIC_LONG && ++v_age[i] == MUSIC_LONG)
+                        music_add(v_start[i]);
+                    if (o != 0 && !((quiet_voices >> i) & 1) && !(g_spu_effects_only && music_voice(i))) {
+                        int32_t l = (o * vc->vol[0]) >> 15, r = (o * vc->vol[1]) >> 15;
+                        m->l[at + (int)k] += l;
+                        m->r[at + (int)k] += r;
+                        if (wet) { m->rl[at + (int)k] += l; m->rr[at + (int)k] += r; }
+                    }
+                }
+            } else {
+                const int32_t v0 = vc->vol[0], v1 = vc->vol[1];
+                const int16_t *buf = vc->buf;
+                int32_t *ml = m->l + at, *mr = m->r + at, *wl = m->rl + at, *wr = m->rr + at;
+                uint32_t c = vc->counter;
+                if (v_age[i] < MUSIC_LONG) v_age[i] += len;
+                for (uint32_t k = 0; k < len; k++, c += step) {
+                    const int16_t *g = gauss4[(c >> 4) & 0xFF], *s = &buf[c >> 12];
+                    int32_t l, r;
+                    o = ((g[0] * s[0]) >> 15) + ((g[1] * s[1]) >> 15) + ((g[2] * s[2]) >> 15) + ((g[3] * s[3]) >> 15);
+                    o = (o * env) >> 15;
+                    if (o > 0x7FFF) o = 0x7FFF;
+                    l = (o * v0) >> 15;
+                    r = (o * v1) >> 15;
+                    ml[k] += l;
+                    mr[k] += r;
+                    if (wet) { wl[k] += l; wr[k] += r; }
+                }
+            }
+        } else if (keep) {
+            for (uint32_t k = 0; k < len; k++) o_out[at + (int)k] = 0;
+        }
+        vc->out = o;
+
+        ticks = len;
+        if (hold < len) ticks = hold;
+        vc->env_counter = (uint16_t)(vc->env_counter + inc * ticks);
+        if (ticks < len) adsr_tick(vc, a1, a2);
+        if (sweeps) {
+            sweep_tick(&vc->vol[0], &vc->vol_counter[0], vl);
+            sweep_tick(&vc->vol[1], &vc->vol_counter[1], vr);
+        }
+        vc->counter += step * len;
+        if (vc->counter >= (28u << 12))
+            block_end(i, vc, non);
+        at += (int)len;
+    }
+}
+
+/* a place in the reverb's area, its size below: `at` and `off` both within it */
+static inline uint32_t ring_at(uint32_t at, uint32_t off, uint32_t size)
+{
+    at += off;
+    return at >= size ? at - size : at;
+}
+
+/* reverb_tick n times: its histories in one piece each, the FIR's equal taps added first, and the
+ * registers and the places' offsets worked out once */
+static void reverb_batch(int n, const int32_t *inl, const int32_t *inr, int32_t *outl, int32_t *outr)
+{
+    static int16_t x[2][38 + BATCH], y[2][19 + BATCH / 2 + 1];
+    const uint32_t base = (uint32_t)S.reg[R_ESA] << 2, size = SPU_RAM_HW - base;
+    const int enable = (S.reg[R_SPUCNT] & CNT_REVERB) != 0;
+    uint16_t *const area = S.ram + base;
+    const int32_t vIIR = RVV(RV_vIIR), vWALL = RVV(RV_vWALL), vAPF1 = RVV(RV_vAPF1), vAPF2 = RVV(RV_vAPF2);
+    const int32_t vC1 = RVV(RV_vCOMB1), vC2 = RVV(RV_vCOMB2), vC3 = RVV(RV_vCOMB3), vC4 = RVV(RV_vCOMB4);
+    struct { uint32_t dsame, psame, msame, ddiff, pdiff, mdiff, c1, c2, c3, c4, a1, a2, m1, m2; int32_t vin; } w[2];
+    int ch, k, made = 0;
+
+#define PLACE(v) ((uint32_t)((((int32_t)(v)) % (int32_t)size + (int32_t)size) % (int32_t)size))
+    for (ch = 0; ch < 2; ch++) {
+        w[ch].dsame = PLACE(RVR(RV_dLSAME + ch) * 4);
+        w[ch].msame = PLACE(RVR(RV_mLSAME + ch) * 4);
+        w[ch].psame = PLACE(RVR(RV_mLSAME + ch) * 4 - 1);
+        w[ch].ddiff = PLACE(RVR(RV_dLDIFF + (ch ^ 1)) * 4);
+        w[ch].mdiff = PLACE(RVR(RV_mLDIFF + ch) * 4);
+        w[ch].pdiff = PLACE(RVR(RV_mLDIFF + ch) * 4 - 1);
+        w[ch].c1 = PLACE(RVR(RV_mLCOMB1 + ch) * 4);
+        w[ch].c2 = PLACE(RVR(RV_mLCOMB2 + ch) * 4);
+        w[ch].c3 = PLACE(RVR(RV_mLCOMB3 + ch) * 4);
+        w[ch].c4 = PLACE(RVR(RV_mLCOMB4 + ch) * 4);
+        w[ch].m1 = PLACE(RVR(RV_mLAPF1 + ch) * 4);
+        w[ch].m2 = PLACE(RVR(RV_mLAPF2 + ch) * 4);
+        w[ch].a1 = PLACE(RVR(RV_mLAPF1 + ch) * 4 - RVR(RV_dAPF1) * 4);
+        w[ch].a2 = PLACE(RVR(RV_mLAPF2 + ch) * 4 - RVR(RV_dAPF2) * 4);
+        w[ch].vin = RVV(RV_vLIN + ch);
+        for (k = 0; k < 38; k++) x[ch][k] = S.rvb_in[ch][(S.rvb_in_pos - 38 + (uint32_t)k) & 63];
+        for (k = 0; k < 19; k++) y[ch][k] = S.rvb_out[ch][(S.rvb_out_pos - 19 + (uint32_t)k) & 31];
+    }
+    for (k = 0; k < n; k++) {
+        x[0][38 + k] = (int16_t)clamp16(inl[k]);
+        x[1][38 + k] = (int16_t)clamp16(inr[k]);
+    }
+
+    for (k = 0; k < n; k++, S.rvb_phase ^= 1) {
+        int32_t res[2];
+        uint32_t cur;
+        if (!S.rvb_phase) {
+            outl[k] = y[0][19 + made - 10];
+            outr[k] = y[1][19 + made - 10];
+            continue;
+        }
+        cur = PLACE((int32_t)S.rvb_cur - (int32_t)base);
+        for (ch = 0; ch < 2; ch++) {
+            const int16_t *p = &x[ch][k], *q;
+            int32_t in, lin, dsame, psame, ddiff, pdiff, c1, c2, c3, c4, a1, a2, acc, i1, o1, i2;
+            acc = reverb_fir[19] * p[19];
+            for (int j = 0; j < 20; j += 2) acc += reverb_fir[j] * (p[j] + p[38 - j]);
+            in = clamp16(acc >> 15);
+            lin = (in * w[ch].vin) >> 15;
+#define AT(f) area[ring_at(cur, w[ch].f, size)]
+            dsame = (int16_t)AT(dsame);
+            psame = (int16_t)AT(psame);
+            ddiff = (int16_t)AT(ddiff);
+            if (enable) {
+                int32_t v = clamp16(lin + ((dsame * vWALL) >> 15));
+                AT(msame) = (uint16_t)clamp16((((v - psame) * vIIR) >> 15) + psame);
+            }
+            pdiff = (int16_t)AT(pdiff);
+            c1 = (int16_t)AT(c1);
+            if (enable) {
+                int32_t v = clamp16(lin + ((ddiff * vWALL) >> 15));
+                AT(mdiff) = (uint16_t)clamp16((((v - pdiff) * vIIR) >> 15) + pdiff);
+            }
+            c2 = (int16_t)AT(c2);
+            c3 = (int16_t)AT(c3);
+            c4 = (int16_t)AT(c4);
+            a1 = (int16_t)AT(a1);
+            a2 = (int16_t)AT(a2);
+            acc = ((c1 * vC1) >> 15) + ((c2 * vC2) >> 15) + ((c3 * vC3) >> 15) + ((c4 * vC4) >> 15);
+            i1 = clamp16(acc - ((a1 * vAPF1) >> 15));
+            o1 = clamp16(((i1 * vAPF1) >> 15) + a1);
+            i2 = clamp16(o1 - ((a2 * vAPF2) >> 15));
+            if (enable) {
+                AT(m1) = (uint16_t)i1;
+                AT(m2) = (uint16_t)i2;
+            }
+#undef AT
+            y[ch][19 + made] = (int16_t)clamp16(((i2 * vAPF2) >> 15) + a2);
+            q = &y[ch][made];
+            acc = 0;
+            for (int j = 0; j < 10; j++) acc += reverb_fir[2 * j] * (q[j] + q[19 - j]);
+            res[ch] = clamp16(acc >> 14);
+        }
+        made++;
+        S.rvb_cur = (S.rvb_cur + 1) & (SPU_RAM_HW - 1);
+        if (S.rvb_cur < base) S.rvb_cur = base;
+        outl[k] = res[0];
+        outr[k] = res[1];
+    }
+#undef PLACE
+    for (ch = 0; ch < 2; ch++) {
+        for (k = n > 64 ? n - 64 : 0; k < n; k++) S.rvb_in[ch][(S.rvb_in_pos + (uint32_t)k) & 63] = x[ch][38 + k];
+        for (k = made > 32 ? made - 32 : 0; k < made; k++) S.rvb_out[ch][(S.rvb_out_pos + (uint32_t)k) & 31] = y[ch][19 + k];
+    }
+    S.rvb_in_pos = (S.rvb_in_pos + (uint32_t)n) & 63;
+    S.rvb_out_pos = (S.rvb_out_pos + (uint32_t)made) & 31;
+}
+
+static void run_batch(int n, int16_t *out)
+{
+    static Mix m;
+    static int32_t o[2][BATCH], none[BATCH], rvl[BATCH], rvr[BATCH];
+    static int16_t cdl[BATCH], cdr[BATCH], noise[BATCH];
+    const uint32_t cnt  = S.reg[R_SPUCNT];
+    const uint32_t pmon = ((uint32_t)S.reg[R_PMON0] | ((uint32_t)(S.reg[R_PMON1] & 0xFF) << 16)) & ~1u;
+    const uint32_t non  = (uint32_t)S.reg[R_NON0] | ((uint32_t)(S.reg[R_NON1] & 0xFF) << 16);
+    const uint32_t eon  = (uint32_t)S.reg[R_EON0] | ((uint32_t)(S.reg[R_EON1] & 0xFF) << 16);
+    const int heard = (cnt & (CNT_ENABLE | CNT_UNMUTE)) == (CNT_ENABLE | CNT_UNMUTE);
+    const int32_t avl = sx16(S.reg[R_AVOLL]), avr = sx16(S.reg[R_AVOLR]);
+    const int32_t evl = sx16(S.reg[R_EVOLL]), evr = sx16(S.reg[R_EVOLR]);
+    int i, k;
+
+    if (!gauss4[0][0]) gauss4_make();
+    memset(m.l, 0, (size_t)n * sizeof *m.l);
+    memset(m.r, 0, (size_t)n * sizeof *m.r);
+    memset(m.rl, 0, (size_t)n * sizeof *m.rl);
+    memset(m.rr, 0, (size_t)n * sizeof *m.rr);
+    for (k = 0; k < n; k++) {
+        const uint32_t lv = S.noise_level;
+        cdl[k] = cdr[k] = 0;
+        if (!cdrom_audio_sample(&cdl[k], &cdr[k]) || g_spu_effects_only)
+            cdl[k] = cdr[k] = 0;
+        noise[k] = (int16_t)lv;
+        S.noise_timer -= (int32_t)(((cnt >> 8) & 3) + 4);
+        if (S.noise_timer < 0) {
+            const int32_t reload = 0x20000 >> ((cnt >> 10) & 0xF);
+            S.noise_level = (uint16_t)((lv << 1) | (((lv >> 15) ^ (lv >> 12) ^ (lv >> 11) ^ (lv >> 10) ^ 1) & 1));
+            S.noise_timer += reload;
+            if (S.noise_timer < 0)
+                S.noise_timer += reload;
+        }
+    }
+
+    for (i = 0; i < NUM_VOICES; i++) {
+        const int captured = i == 1 || i == 3, keep = captured || (pmon >> (i + 1) & 1);
+        voice_batch(i, n, pmon, non, eon, noise, i ? o[(i - 1) & 1] : none, o[i & 1], keep, &m);
+        if (captured) {
+            uint16_t *to = S.ram + (i == 1 ? 0x400 : 0x600);
+            for (k = 0; k < n; k++) to[(S.capture_pos + (uint32_t)k) & 0x1FF] = (uint16_t)o[1][k];
+        }
+    }
+    for (k = 0; k < n; k++) {
+        const uint32_t pos = (S.capture_pos + (uint32_t)k) & 0x1FF;
+        S.ram[0x000 + pos] = (uint16_t)cdl[k];
+        S.ram[0x200 + pos] = (uint16_t)cdr[k];
+    }
+    S.capture_pos = (S.capture_pos + (uint32_t)n) & 0x1FF;
+    if ((cnt & (CNT_CD_ENABLE | CNT_CD_REVERB)) == (CNT_CD_ENABLE | CNT_CD_REVERB))
+        for (k = 0; k < n; k++) {
+            m.rl[k] += (cdl[k] * avl) >> 15;
+            m.rr[k] += (cdr[k] * avr) >> 15;
+        }
+    reverb_batch(n, m.rl, m.rr, rvl, rvr);
+
+    for (k = 0; k < n; k++) {
+        int32_t l = 0, r = 0;
+        if (cnt & CNT_CD_ENABLE) {
+            l = (cdl[k] * avl) >> 15;
+            r = (cdr[k] * avr) >> 15;
+        }
+        if (heard) {
+            l += m.l[k] + ((rvl[k] * evl) >> 15);
+            r += m.r[k] + ((rvr[k] * evr) >> 15);
+        }
+        l = clamp16((clamp16(l) * S.mvol[0]) >> 15);
+        r = clamp16((clamp16(r) * S.mvol[1]) >> 15);
+        sweep_tick(&S.mvol[0], &S.mvol_counter[0], S.reg[R_MVOLL]);
+        sweep_tick(&S.mvol[1], &S.mvol_counter[1], S.reg[R_MVOLR]);
+        if (out) {
+            *out++ = (int16_t)l;
+            *out++ = (int16_t)r;
+        }
+    }
+}
+#endif
+
 void spu_run(int samples, int16_t *out)
 {
     int n;
+#if defined(__3DS__) || defined(SPU_BATCH)
+    if (!irq_armed()) {
+        for (n = samples; n > 0; n -= BATCH) {
+            run_batch(n < BATCH ? n : BATCH, out);
+            if (out) out += 2 * BATCH;
+        }
+        return;
+    }
+#endif
     for (n = 0; n < samples; n++) {
         const uint32_t cnt  = S.reg[R_SPUCNT];
         const uint32_t pmon = ((uint32_t)S.reg[R_PMON0] | ((uint32_t)(S.reg[R_PMON1] & 0xFF) << 16)) & ~1u;

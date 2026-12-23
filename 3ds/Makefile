@@ -55,7 +55,7 @@ $(B)/obj/psx.shbin.o: psx.v.pica
 	@cd $(B)/obj && bin2s -H psx_shbin.h psx.shbin | $(CC) -x assembler-with-cpp $(ARCH) -c - -o psx.shbin.o
 $(B)/obj/c3d_renderer.o: $(B)/obj/psx.shbin.o
 # what runs for every command and corner of a picture
-$(addprefix $(B)/obj/,gpu.o gpu_replay.o gpu_replayb.o edgefill.o c3d_renderer.o gpu_queue.o): OPT := -O3 -fomit-frame-pointer
+$(addprefix $(B)/obj/,spu.o gpu.o gpu_replay.o gpu_replayb.o edgefill.o c3d_renderer.o gpu_queue.o): OPT := -O3 -fomit-frame-pointer
 
 # the bottom screen's text, made before anything is compiled
 $(patsubst %.c,$(B)/obj/%.o,$(notdir $(RT))): | $(B)/obj/ui_text.h
