@@ -441,6 +441,7 @@ void port_loaded(void) {
     g_cfg.ws_w = 5; g_cfg.ws_h = 3;
     g_cfg.pgxp = g_cfg.perspective = 1;              /* (better3d switches them: gpu_thread_options) */
     g_cfg.smoothshading = g_cfg.depthtest = g_cfg.crackfix = g_cfg.ssaa = 0;
+    g_cfg.sprite_depth = 0;                          /* people and objects keep one size, as up to 8.16 */
     if (defaults_done < 9) g_cfg.interp = 0;         /* (8.7 and before had it removed: an old hmbtn.ini may still ask for it) */
     if (defaults_done >= DEFAULTS) return;
     Config keep = g_cfg;                             /* (with what is always so, above) */

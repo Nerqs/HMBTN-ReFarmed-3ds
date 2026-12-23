@@ -278,7 +278,13 @@ int (*g_view2_built)(void);
 #define ROUTE_BUILD(call) ((void)0)
 #endif
 typedef struct { uint32_t value; float x, y, w; int16_t cx, cy; float z; } PgxpWord;   /* z: sprite anchor depth */
+#if defined(__3DS__) && defined(GPU_REPLAY)
+static PgxpWord pgxp_mem[1];            /* (these copies read the frame record's: pgw, below; 12 MB each otherwise) */
+#define PGXP_AT(addr) (0u * (addr))
+#else
 static PgxpWord pgxp_mem[0x200000 / 4];
+#define PGXP_AT(addr) (((addr) & 0x1FFFFCu) >> 2)
+#endif
 static uint32_t cmd_addr[16];
 #if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
 /* with the GPU worker (gpu_queue.c) the PGXP words of a command are the ones its words had when
@@ -314,7 +320,7 @@ static inline const PgxpWord *pgw(int k)
 void gpu_pgxp_store(uint32_t addr, uint32_t value, int ok, float x, float y, float w)
 {
     ROUTE_BUILD(gpu_pgxp_store(addr, value, ok, x, y, w));
-    uint32_t i = (addr & 0x1FFFFCu) >> 2;
+    uint32_t i = PGXP_AT(addr);
     pgxp_mem[i].value = value;
     pgxp_mem[i].x = x;
     pgxp_mem[i].y = y;
@@ -755,7 +761,7 @@ void gpu_sprite_alias(int ax, int ay, int bx, int by)
 void gpu_sprite_tag(uint32_t addr, uint32_t value)
 {
     ROUTE_BUILD(gpu_sprite_tag(addr, value));
-    uint32_t i = (addr & 0x1FFFFCu) >> 2;
+    uint32_t i = PGXP_AT(addr);
     if (!g_sprite_on) {                     /* built without a known anchor: drop an old sprite tag */
         if (pgxp_mem[i].w < 0.0f)
             pgxp_mem[i].w = 0.0f;
@@ -4635,7 +4641,15 @@ static void gp0_execute(const uint32_t *p)
 #include <3ds.h>
 #include "port.h"                   /* port_closing: the program ends, no wait may hold it */
 #endif
+#ifdef __3DS__
+#define FR_WORDS (1 << 16)          /* 2 MB a record (a heavy frame has some 10000 words); a longer one gets no in-between picture */
+#define JOB_WORDS 1                 /* the job has no copy of the words nor of VRAM: the record is lent, and the chip draws */
+#define JOB_VRAM 1
+#else
 #define FR_WORDS (1 << 18)
+#define JOB_WORDS FR_WORDS
+#define JOB_VRAM (VRAM_W * VRAM_H)
+#endif
 #define FR_CUT 512
 #define FR_CUTS 48
 #define STATE_OFS offsetof(GpuState, cmd)
@@ -4666,10 +4680,10 @@ typedef struct {
  * are first copied from src. */
 typedef struct {
     int n;
-    uint32_t w[FR_WORDS], a[FR_WORDS];
-    PgxpWord pw[FR_WORDS];
+    uint32_t w[JOB_WORDS], a[JOB_WORDS];
+    PgxpWord pw[JOB_WORDS];
     uint8_t state[sizeof(GpuState) - STATE_OFS];
-    uint16_t vram[VRAM_W * VRAM_H];
+    uint16_t vram[JOB_VRAM];
     float m[9], k[3], h, ofx, ofy, ws, pdx, pdy;
     int16_t pcx, pcy;
     int pgxp, persp, depth, scene3d, log;
@@ -4775,10 +4789,9 @@ void GPU_REPLAY_RUN(const InterpJob *j, int32_t y0, int32_t y1)
             memcpy(&j->th.lo[row], &j->src_lo[row], (size_t)1024 * (size_t)j->th.n * sizeof *j->th.lo);
     }
     t1 = clock();
-#ifdef __3DS__
-    if (!g_vk_cpu_off)
+#ifndef __3DS__
+    memcpy(S.vram, j->vram, sizeof S.vram);
 #endif
-        memcpy(S.vram, j->vram, sizeof S.vram);
     vg_all = ++vg_gen;
     up3_copy(&up3, &j->up3);
     memcpy((uint8_t *)&S + STATE_OFS, state0, sizeof j->state);
@@ -5045,6 +5058,14 @@ void gpu_interp_enable(void)
         return;
     frec = calloc(2, sizeof *frec);
     job = malloc(sizeof *job);
+    if (!frec || !job) {            /* no memory: none of it is kept, the game needs what is left */
+        free(frec);
+        free(job);
+        frec = NULL;
+        job = NULL;
+        g_interp = 0;
+        return;
+    }
     interp_buf = TH.buf ? malloc(((size_t)1 << (2 * TH.sh - 1)) * sizeof(uint16_t)) : NULL;   /* Vulkan: its own */
     interp_tags = TH.tag ? malloc(((size_t)1 << (2 * TH.sh - 1)) * sizeof *interp_tags) : NULL;
     interp_lo = TH.lo ? malloc(((size_t)1 << (2 * TH.sh - 1)) * sizeof *interp_lo) : NULL;
@@ -5185,15 +5206,13 @@ int gpu_interp_prepare(void)
         job->pdy = 0.5f * (prev->py - cur->py);
     }
     job->n = cur->n;
-#if VK_MAIN && defined(__3DS__)
-    if (g_vk) {     /* the replay reads the record itself (frame_record waits for it) */
-        job->wp = cur->w;
-        job->ap = cur->a;
-        job->pwp = cur->pw;
-        job->lent = (_Atomic int *)&cur->lent;
-        atomic_fetch_add_explicit(job->lent, 1, memory_order_acq_rel);
-    } else
-#endif
+#ifdef __3DS__      /* the replay reads the record itself (frame_record waits for it) */
+    job->wp = cur->w;
+    job->ap = cur->a;
+    job->pwp = cur->pw;
+    job->lent = (_Atomic int *)&cur->lent;
+    atomic_fetch_add_explicit(job->lent, 1, memory_order_acq_rel);
+#else
     {
         memcpy(job->w, cur->w, (size_t)cur->n * sizeof *job->w);
         memcpy(job->a, cur->a, (size_t)cur->n * sizeof *job->a);
@@ -5203,11 +5222,11 @@ int gpu_interp_prepare(void)
         job->pwp = job->pw;
         job->lent = NULL;
     }
-    memcpy(job->state, cur->state, sizeof job->state);
-#ifdef __3DS__
-    if (!g_vk_cpu_off)
 #endif
-        memcpy(job->vram, S.vram, sizeof job->vram);
+    memcpy(job->state, cur->state, sizeof job->state);
+#ifndef __3DS__
+    memcpy(job->vram, S.vram, sizeof job->vram);
+#endif
     up3_copy(&job->up3, &up3);
     job->pgxp = g_pgxp;
     job->persp = g_pgxp_persp;
