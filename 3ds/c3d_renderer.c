@@ -198,6 +198,8 @@ static u32 g_present_vblank;
 static uint32_t g_frame_seq = 1;
 
 static TexCacheEntry g_tex_cache[TEX_CACHE_MAX];
+typedef struct { uint16_t n; u32 w[62]; } KeptWords;          /* citro3d's words for the chip (bind_kept) */
+static KeptWords g_tex_words[TEX_CACHE_MAX];
 static int g_tex_nslots = 0;          /* slots in use (allocated textures): 0..g_tex_cap */
 static int g_tex_cap = TEX_CACHE_MAX; /* TEX_CACHE_MAX_OLD on the Old 3DS */
 static unsigned g_tex_miss;           /* lookups that took a slot (tex_quick_get) */
@@ -348,7 +350,7 @@ static void tex_hash_unlink(int slot) {
  * u * 256, (1 - v) * 256; one texel of margin for the bilinear filter's neighbour). A triangle's
  * texels lie within its vertices' UV box, so converting only these pieces gives the same picture. */
 /* a batch's UV box, kept by slot_push_tri as it records (the min/max steps a scan of the
- * batch's vertices would take, in the same order: the same box, NaNs included) */
+ * batch's vertices would take, in the same order) */
 static inline void uvbox_add(float b[4], const PsxVertex *v) {
     float u = v->u, w = v->v;
     if (u < b[0]) b[0] = u;
@@ -356,11 +358,6 @@ static inline void uvbox_add(float b[4], const PsxVertex *v) {
     if (w < b[2]) b[2] = w;
     if (w > b[3]) b[3] = w;
 }
-static inline void uvbox_start(float b[4], const PsxVertex *v) {
-    b[0] = b[1] = v->u;
-    b[2] = b[3] = v->v;
-}
-
 static uint64_t tex_box_pieces(float u0, float u1, float w0, float w1) {
     /* texel rows grow as v falls: rows (1 - w1) .. (1 - w0) */
     float fx0 = u0 * 256.0f - 1.0f, fx1 = u1 * 256.0f + 1.0f;
@@ -600,6 +597,7 @@ static int tex_cache_get(uint8_t mode, uint16_t tp_x, uint16_t tp_y, uint16_t cl
              * the cache, and the victim would come back right away): grow by one */
             TexCacheEntry *ne = &g_tex_cache[g_tex_nslots];
             memset(ne, 0, sizeof *ne);
+            g_tex_words[g_tex_nslots].n = 0;
             if (C3D_TexInit(&ne->tex, 256, 256, GPU_RGBA5551)) {
                 C3D_TexSetFilter(&ne->tex, GPU_NEAREST, GPU_NEAREST);
                 C3D_TexSetWrap(&ne->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
@@ -614,6 +612,7 @@ static int tex_cache_get(uint8_t mode, uint16_t tp_x, uint16_t tp_y, uint16_t cl
         if (!e->allocated) {
             if (!C3D_TexInit(&e->tex, 256, 256, GPU_RGBA5551))
                 return -1;
+            g_tex_words[slot].n = 0;
             C3D_TexSetFilter(&e->tex, GPU_NEAREST, GPU_NEAREST);
             C3D_TexSetWrap(&e->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
             e->allocated = true;
@@ -855,38 +854,39 @@ static inline void slot_moves(CmdSlot *s, float ox, float oy) {
     else if (s->ox != ox || s->oy != oy) s->no_mid = true;
 }
 
-static void slot_push_tri(CmdSlot *s, const PsxVertex v[3],
-                          uint8_t textured, uint8_t raw, uint8_t abe, uint8_t abr,
-                          uint8_t tex_mode, uint16_t tp_x, uint16_t tp_y,
-                          uint16_t clut_x, uint16_t clut_y,
-                          int16_t cx0, int16_t cy0, int16_t cx1, int16_t cy1,
-                          int16_t rep_slot) {
-    if (!g_cur_target) hw_changes += 3;
-    if (!s->verts || s->nverts + 3 > MAX_VERTS) return;
+/* room for n more corners, drawn like this: in the last batch if it is drawn the same, or a new one.
+ * *box: its UV box (tex_box_pieces), to be widened by them. NULL: no room. */
+static PsxVertex *slot_room(CmdSlot *s, uint32_t n,
+                            uint8_t textured, uint8_t raw, uint8_t abe, uint8_t abr,
+                            uint8_t tex_mode, uint16_t tp_x, uint16_t tp_y,
+                            uint16_t clut_x, uint16_t clut_y,
+                            int16_t cx0, int16_t cy0, int16_t cx1, int16_t cy1,
+                            int16_t rep_slot, float **box) {
+    if (!g_cur_target) hw_changes += n;
+    if (!s->verts || s->nverts + n > MAX_VERTS) return NULL;
+    PsxVertex *at = &s->verts[s->nverts];
 
-    /* Try to merge into the previous batch if state matches */
     if (s->nbatches > 0) {
         DrawBatch *b = &s->batches[s->nbatches - 1];
         if (!b->early && b->textured == textured && b->raw == raw && b->abe == abe &&
             (!abe || b->abr == abr) && b->depth == s->depth && b->ext == s->ext &&
             b->clip_x0 == cx0 && b->clip_y0 == cy0 && b->clip_x1 == cx1 && b->clip_y1 == cy1 &&
+            b->vert_count + n <= 0xFFFFu &&
             (textured == 0 ||
              (textured == 1 && b->tex_mode == tex_mode && b->tp_x == tp_x && b->tp_y == tp_y &&
               (tex_mode >= 2 || (b->clut_x == clut_x && b->clut_y == clut_y))) ||
              (textured == 2 && b->rep_slot == rep_slot))) {
-            memcpy(&s->verts[s->nverts], v, 3 * sizeof(PsxVertex));
-            s->nverts += 3;
-            b->vert_count += 3;
-            float *bx = s->uvbox[s->nbatches - 1];
-            uvbox_add(bx, &v[0]); uvbox_add(bx, &v[1]); uvbox_add(bx, &v[2]);
-            return;
+            s->nverts += n;
+            b->vert_count = (uint16_t)(b->vert_count + n);
+            *box = s->uvbox[s->nbatches - 1];
+            return at;
         }
     }
 
-    if (s->nbatches >= MAX_BATCHES) return;
+    if (s->nbatches >= MAX_BATCHES) return NULL;
     DrawBatch *b = &s->batches[s->nbatches++];
     b->first_vert = s->nverts;
-    b->vert_count = 3;
+    b->vert_count = (uint16_t)n;
     b->prim_type  = GPU_TRIANGLES;
     b->textured   = textured;
     b->raw        = raw;
@@ -910,10 +910,25 @@ static void slot_push_tri(CmdSlot *s, const PsxVertex v[3],
     }
     b->depth      = s->depth;
     b->ext        = s->ext;
-    memcpy(&s->verts[s->nverts], v, 3 * sizeof(PsxVertex));
-    s->nverts += 3;
-    float *bx = s->uvbox[s->nbatches - 1];
-    uvbox_start(bx, &v[0]); uvbox_add(bx, &v[1]); uvbox_add(bx, &v[2]);
+    s->nverts += n;
+    float *bx = *box = s->uvbox[s->nbatches - 1];
+    bx[0] = bx[2] = 1e30f;
+    bx[1] = bx[3] = -1e30f;
+    return at;
+}
+
+static void slot_push_tri(CmdSlot *s, const PsxVertex v[3],
+                          uint8_t textured, uint8_t raw, uint8_t abe, uint8_t abr,
+                          uint8_t tex_mode, uint16_t tp_x, uint16_t tp_y,
+                          uint16_t clut_x, uint16_t clut_y,
+                          int16_t cx0, int16_t cy0, int16_t cx1, int16_t cy1,
+                          int16_t rep_slot) {
+    float *bx;
+    PsxVertex *at = slot_room(s, 3, textured, raw, abe, abr, tex_mode, tp_x, tp_y, clut_x, clut_y,
+                              cx0, cy0, cx1, cy1, rep_slot, &bx);
+    if (!at) return;
+    memcpy(at, v, 3 * sizeof *at);
+    uvbox_add(bx, &v[0]); uvbox_add(bx, &v[1]); uvbox_add(bx, &v[2]);
 }
 
 /* ------------------------------------------------------------------ the depth test (with better3d)
@@ -1039,7 +1054,7 @@ static void record_polygon(Gp0State *st, const uint32_t *p, const VkXform *xf, i
         depth_next(s, solid && !abe ? sum / (float)nv : 0.0f);
         if (s->d_any) {
             if (solid) for (int i = 0; i < nv; i++) v[i].z = depth_of(s, prec[i * 3 + 2]);
-            else if (xf && xf->z > 0.0f) for (int i = 0; i < nv; i++) v[i].z = depth_of(s, xf->z);
+            else if (xf && xf->z > 0.0f) v[0].z = v[1].z = v[2].z = v[nv - 1].z = depth_of(s, xf->z);
             if (solid) s->depth = D_SOLID;      /* (one that blends: its opaque texels) */
         }
     }
@@ -1083,23 +1098,25 @@ static void record_polygon(Gp0State *st, const uint32_t *p, const VkXform *xf, i
         }
     }
 
+    bool moves = false;
     for (int i = 0; i < nv; i++) {
         v[i].y -= (float)slot_y;
         v[i].ay -= (float)slot_y;
-        if (v[i].az != 0.0f) slot_moves(s, offx, offy - (float)slot_y);
+        moves |= v[i].az != 0.0f;
     }
+    if (moves) slot_moves(s, offx, offy - (float)slot_y);
 
     uint16_t clut_x = (uint16_t)((clut & 0x3Fu) << 4);
     uint16_t clut_y = (uint16_t)((clut >> 6) & 0x1FFu);
 
-    slot_push_tri(s, &v[0], tex_kind, (uint8_t)(tex && raw), (uint8_t)abe, (uint8_t)st->abr,
-                  (uint8_t)st->tex_mode, (uint16_t)st->tp_x, (uint16_t)st->tp_y,
-                  clut_x, clut_y, cx0, cy0, cx1, cy1, rep_slot);
-    if (quad) {
-        slot_push_tri(s, &v[1], tex_kind, (uint8_t)(tex && raw), (uint8_t)abe, (uint8_t)st->abr,
-                      (uint8_t)st->tex_mode, (uint16_t)st->tp_x, (uint16_t)st->tp_y,
-                      clut_x, clut_y, cx0, cy0, cx1, cy1, rep_slot);
-    }
+    float *bx;
+    PsxVertex *at = slot_room(s, quad ? 6 : 3, tex_kind, (uint8_t)(tex && raw), (uint8_t)abe, (uint8_t)st->abr,
+                              (uint8_t)st->tex_mode, (uint16_t)st->tp_x, (uint16_t)st->tp_y,
+                              clut_x, clut_y, cx0, cy0, cx1, cy1, rep_slot, &bx);
+    if (!at) return;
+    memcpy(at, v, 3 * sizeof *at);
+    if (quad) memcpy(at + 3, v + 1, 3 * sizeof *at);
+    if (tex) for (int i = 0; i < nv; i++) uvbox_add(bx, &v[i]);
 }
 
 static void record_rect(Gp0State *st, const uint32_t *p, const VkXform *xf, int nxf, const VkRep *rep) {
@@ -1766,9 +1783,7 @@ static void configure_tev(uint8_t textured, uint8_t raw) {
         C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
         C3D_TexEnvScale(env, C3D_RGB, GPU_TEVSCALE_2);
     }
-    /* Clear stage 1..5 */
-    for (int i = 1; i < 6; i++)
-        C3D_TexEnvInit(C3D_GetTexEnv(i));
+    /* (stages 1 to 5 pass it on, as citro3d starts them) */
 }
 
 /* (After the dusklight-3ds port's retained draws.) C3D_DrawArrays is C3Di_UpdateContext and
@@ -1786,9 +1801,61 @@ static const u32 g_draw_words[22] = {
     1, 0x00010253, 0, 0x00010245, 1, 0x000f022e, 1, 0x00010245, 0, 0x00010253, 1, 0x000f0231,
 };
 static int g_draw_fast = -1;        /* -1 not learned yet, 0 citro3d, 1 ours */
+/* A picture changes texture or blending ~900 times, a few dozen different ones: the words citro3d writes
+ * for each are kept the first time, and copied from then on.  They depend on nothing else (a texture's on
+ * its place, size and filter; a state's on what state_set sets, all of citro3d's effect block).  citro3d
+ * doesn't know of the copies: draw_scene_at tells it the last ones at the end. */
+#define KEPT_STATES 48
+static KeptWords g_state_words[KEPT_STATES];
+static uint8_t g_state_at[256], g_state_n;      /* by state_key: 1 + its place */
+
+static inline bool kept_put(const KeptWords *k) {
+    const u32 at = gpuCmdBufOffset;
+    if (!k->n || !gpuCmdBuf || at + k->n > gpuCmdBufSize) return false;
+    memcpy(gpuCmdBuf + at, k->w, k->n * sizeof(u32));
+    gpuCmdBufOffset = at + k->n;
+    return true;
+}
+/* hands citro3d's changes to the chip; k: keeps the words */
+static void kept_flush(KeptWords *k) {
+    const u32 *buf = gpuCmdBuf;
+    const u32 at = gpuCmdBufOffset;
+    C3Di_UpdateContext();
+    if (!k) return;
+    const u32 n = gpuCmdBufOffset - at;
+    if (gpuCmdBuf != buf || gpuCmdBufOffset <= at || n > sizeof k->w / sizeof k->w[0]) return;
+    memcpy(k->w, buf + at, n * sizeof(u32));
+    k->n = (uint16_t)n;
+}
+static void bind_kept(int slot) {
+    if (kept_put(&g_tex_words[slot])) return;
+    C3D_TexBind(0, &g_tex_cache[slot].tex);
+    kept_flush(&g_tex_words[slot]);
+}
+static inline uint32_t state_key(uint8_t textured, uint8_t raw, uint8_t abe, uint8_t abr, int depth) {
+    return textured | (raw ? 4u : 0u) | (abe ? 8u | (abr & 3u) << 4 : 0u) | (uint32_t)depth << 6;
+}
+static void state_set(uint32_t key) {
+    const int depth = (int)(key >> 6);
+    const uint8_t textured = key & 3;
+    configure_tev(textured, key >> 2 & 1);
+    configure_blend(key >> 3 & 1, key >> 4 & 3, textured);
+    C3D_DepthTest(depth != D_OFF, depth == D_SOLID ? GPU_GEQUAL : GPU_ALWAYS,
+                  depth == D_OFF ? GPU_WRITE_COLOR : depth == D_WIPE ? GPU_WRITE_DEPTH : GPU_WRITE_ALL);
+    C3D_AlphaTest(depth != D_WIPE, depth == D_WIPE ? GPU_ALWAYS : GPU_GREATER, 0);
+}
+static void state_kept(uint32_t key) {
+    KeptWords *k = NULL;
+    if (!g_state_at[key] && g_state_n < KEPT_STATES) g_state_at[key] = ++g_state_n;
+    if (g_state_at[key]) k = &g_state_words[g_state_at[key] - 1];
+    if (k && kept_put(k)) return;
+    state_set(key);
+    kept_flush(k);
+}
+
+/* (what citro3d was told has gone to the chip already) */
 static void draw_arrays(GPU_Primitive_t prim, int first, int count) {
     if (g_draw_fast == 1) {
-        C3Di_UpdateContext();
         u32 at = gpuCmdBufOffset;
         if (gpuCmdBuf && at + 22 <= gpuCmdBufSize) {
             u32 *c = gpuCmdBuf + at;
@@ -2179,12 +2246,11 @@ static void draw_scene_at(C3D_RenderTarget *rt, int sw, int vp_x, int vp_w, floa
     }
     use_verts(slot->verts);
     C3D_AlphaTest(true, GPU_GREATER, 0);
+    C3Di_UpdateContext();               /* from here it has nothing left to write but what is flushed below */
 
-    int last_tex = -2;
-    int last_rep = -2;
-    int last_textured = -1, last_raw = -1, last_abe = -1, last_abr = -1;
+    C3D_Tex *last_tex = NULL;
+    uint32_t last_key = ~0u;
     int16_t last_cx0 = -1, last_cy0 = -1, last_cx1 = -1, last_cy1 = -1;
-    int last_depth = D_OFF;
 
     for (uint32_t i = 0; i < slot->nbatches; i++) {
         const DrawBatch *b = &slot->batches[i];
@@ -2212,47 +2278,35 @@ static void draw_scene_at(C3D_RenderTarget *rt, int sw, int vp_x, int vp_w, floa
             }
             if (sx1 <= sx0 || sy1 <= sy0) continue;
             C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32)sx0, (u32)sy0, (u32)sx1, (u32)sy1);
+            kept_flush(NULL);
             last_cx0 = b->clip_x0; last_cy0 = b->clip_y0;
             last_cx1 = b->clip_x1; last_cy1 = b->clip_y1;
         }
 
-        if (b->textured == 1) {
-            if (b->tslot != last_tex || last_textured != 1) {
-                C3D_TexBind(0, &g_tex_cache[b->tslot].tex);
-                last_tex = b->tslot;
-                last_rep = -2;
-            }
-        } else if (b->textured == 2) {
-            if (b->tslot != last_rep || last_textured != 2) {
-                C3D_TexBind(0, &g_rep_cache[b->tslot].tex);
-                last_rep = b->tslot;
-                last_tex = -2;
-            }
-        }
-
-        if (b->textured != last_textured || b->raw != last_raw) {
-            configure_tev(b->textured, b->raw);
-            last_raw = b->raw;
-        }
-        if (b->abe != last_abe || (b->abe && b->abr != last_abr) ||
-            ((b->textured == 2) != (last_textured == 2))) {
-            configure_blend(b->abe, b->abr, b->textured);
-            last_abe = b->abe;
-            last_abr = b->abr;
-        }
-        last_textured = b->textured;
         const int depth = b->abe || rt == g_bot_target ? D_OFF : b->depth;      /* (the bottom one has no depth buffer) */
-        if (depth != last_depth) {
-            if (b->depth == D_WIPE && depth == D_OFF) continue;
-            C3D_DepthTest(depth != D_OFF, depth == D_SOLID ? GPU_GEQUAL : GPU_ALWAYS,
-                          depth == D_OFF ? GPU_WRITE_COLOR : depth == D_WIPE ? GPU_WRITE_DEPTH : GPU_WRITE_ALL);
-            C3D_AlphaTest(depth != D_WIPE, depth == D_WIPE ? GPU_ALWAYS : GPU_GREATER, 0);
-            last_depth = depth;
+        if (b->depth == D_WIPE && depth == D_OFF) continue;
+        if (b->textured) {
+            C3D_Tex *t = b->textured == 1 ? &g_tex_cache[b->tslot].tex : &g_rep_cache[b->tslot].tex;
+            if (t != last_tex) {
+                last_tex = t;
+                if (b->textured == 1) bind_kept(b->tslot);
+                else {
+                    C3D_TexBind(0, t);
+                    kept_flush(NULL);
+                }
+            }
+        }
+        const uint32_t key = state_key(b->textured, b->raw, b->abe, b->abr, depth);
+        if (key != last_key) {
+            state_kept(key);
+            last_key = key;
         }
 
         draw_arrays(GPU_TRIANGLES, (int)b->first_vert, (int)b->vert_count);
     }
 
+    if (last_tex) C3D_TexBind(0, last_tex);
+    if (last_key != ~0u) state_set(last_key);
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     if (f->mid) C3D_BoolUnifSet(GPU_VERTEX_SHADER, g_uloc_on, false);
 

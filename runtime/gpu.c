@@ -3234,8 +3234,62 @@ static void edge_wide(const PolyCtx *c, const TriVtx *v, const TriVtx *nat)
     }
 }
 
+#if defined(__3DS__) && VK_MAIN && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+#define POLY_QUICK 1
+/* cmd_polygon for the 3DS's renderer, which draws from the command itself: only the moves of its tags and
+ * where the GTE put its corners are left to find. 0: a rare one (a menu's picture, flat after the HUD),
+ * nothing done yet. */
+static int poly_quick(const uint32_t *p)
+{
+    const uint32_t op = p[0] >> 24;
+    const int tex = (op >> 2) & 1, nv = op & 0x08 ? 4 : 3, step = 1 + tex + (int)((op >> 4) & 1);
+    const PgxpWord *st = NULL;
+    int i, k;
+
+    if (!g_sprite_tags)
+        return 0;
+    {
+        const PgxpWord *t0 = pgw(1);
+        int same = t0->w < 0.0f;
+        for (i = 0, k = 1; i < nv && same; i++, k += step) {
+            const PgxpWord *t = pgw(k);
+            same = cmd_addr[k] != 0xFFFFFFFFu && t->w < 0.0f && t->value == p[k] && t->x == t0->x &&
+                   t->y == t0->y && t->w == t0->w && t->cx == t0->cx && t->cy == t0->cy;
+        }
+        if (same)
+            st = t0;
+        if (st && st->cx == MENU_CX)
+            return 0;
+        if (hud_after && !st && hud_sx() != 1.0f)
+            return 0;
+    }
+    buf_drawn[draw_buf()] = anchor_gen;
+    if (tex)
+        set_texpage(p[2 + step] >> 16, 0);
+    if (st && IS_HUD(st->cx) && hud_sx() != 1.0f)
+        hud_after = 1;
+    if (g_pgxp)
+        for (i = 0, k = 1; i < nv; i++, k += step)
+            if (!pgxp_lookup_k(k, p[k], &vk_prec[i][0], &vk_prec[i][1], &vk_prec[i][2]))
+                vk_prec[i][2] = 0.0f;
+    vk_has_prec = g_pgxp;
+    vk_under = 0;
+    vk_edge = 0;
+    if (st)
+        vk_sprite(st, sprite_sx(st), sprite_sy(st), 0, 0, 0, 0);
+    return 1;
+}
+#else
+#define POLY_QUICK 0
+#endif
+
 static void cmd_polygon(const uint32_t *p)
 {
+#if POLY_QUICK
+    if (g_vk && g_vk_cpu_off && !replaying && !g_pgxp_cracks &&
+        !(g_texpack || g_texdump || g_btnstyle || g_texpack3d || g_texdump3d) && poly_quick(p))
+        return;
+#endif
     uint32_t op = p[0] >> 24;
     buf_drawn[draw_buf()] = anchor_gen;
     int gouraud = (op >> 4) & 1;
@@ -5356,6 +5410,27 @@ void gpu_write_gp0(uint32_t w)
 void gpu_write_gp0_run(const uint32_t *w, const uint32_t *a, const uint8_t *pw, size_t pw_sz, uint32_t n)
 {
     for (uint32_t k = 0; k < n; k++) {
+        /* a polygon all in this run: its words in one step, as gp0_in leaves them */
+        const uint32_t op = w[k] >> 24;
+        if (op >> 5 == 1 && S.cmd_count == 0 && S.gp0_state != GP0_STATE_VRAM_WRITE && S.gp0_state != GP0_STATE_POLYLINE) {
+            const uint32_t len = (uint32_t)gp0_cmd_len(op);
+            if (k + len <= n) {
+                S.cmd_need = (int)len;
+                cmd_pwm = gpu_pgxp_wmask[op];
+                for (uint32_t i = 0; i < len; i++) {
+                    S.cmd[i] = w[k + i];
+                    cmd_addr[i] = a[k + i];
+                    if (cmd_pwm >> i & 1u)
+                        memcpy(&cmd_pw[i], pw + (size_t)(k + i) * pw_sz, sizeof(PgxpWord));
+                }
+                k += len - 1;
+                g_gp0_addr = a[k];
+                g_gp0_pw = pw + (size_t)k * pw_sz;
+                changes += len;
+                gp0_execute(S.cmd);
+                continue;
+            }
+        }
         g_gp0_addr = a[k];
         g_gp0_pw = pw + (size_t)k * pw_sz;
         gp0_in(w[k]);
