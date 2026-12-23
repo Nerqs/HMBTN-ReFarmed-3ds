@@ -451,8 +451,10 @@ void platform_frame(void) {
 }
 
 /* ------------------------------------------------------------------ the rest of what the runtime asks for */
+/* 200 as ReFarmed's: at the console's own speed the game takes about a frame to make a picture where a lot is going on (the
+ * farm's upper part), and drops some.  (The Old 3DS keeps 100: it has no time for more pictures.) */
 #ifndef OVERCLOCK_DEFAULT
-#define OVERCLOCK_DEFAULT 100
+#define OVERCLOCK_DEFAULT 200
 #endif
 /* What ReFarmed changes when hmbtn.ini says nothing: what saves waiting and effort is on, what
  * changes the rules of the game is off (the bottom screen switches all of it). */
@@ -468,7 +470,9 @@ void port_defaults(void) {
     g_cfg.emptybag = g_cfg.doorreach = g_cfg.eggreach = g_cfg.giftback = 1;
     g_cfg.textspeed = 2;
     g_cfg.soundboost = 2;
-    g_cfg.overclock = OVERCLOCK_DEFAULT;             /* the PS1's processor, in percent (hmbtn.ini: overclock) */
+    bool n3ds = false;
+    APT_CheckNew3DS(&n3ds);
+    g_cfg.overclock = n3ds ? OVERCLOCK_DEFAULT : 100;            /* the PS1's processor, in percent (hmbtn.ini: overclock) */
     g_cfg.dualshock = 0;
     g_cfg.draw_threads = 0;
 }
