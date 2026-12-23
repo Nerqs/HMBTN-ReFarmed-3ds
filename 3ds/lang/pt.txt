@@ -13,6 +13,10 @@ grp_system = Sistema
 # Conforto
 opt_better3d = 3D melhorado
 opt_better3d_about = Cenário firme, sem tremer, e cores mais suaves
+opt_interp = Movimento suave
+opt_interp_about = 60 imagens por segundo no mundo: a câmera anda entre as imagens do jogo (usa o 3D melhorado)
+opt_edgefill = Preencher as bordas
+opt_edgefill_about = Chão no lugar do preto onde a visão larga passa do fim do lugar
 opt_abswap = Trocar A e B
 opt_abswap_about = A confirma e B cancela, também nos textos
 opt_textspeed = Velocidade do texto

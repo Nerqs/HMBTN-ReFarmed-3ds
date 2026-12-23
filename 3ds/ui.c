@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include "port.h"
 #include "ui.h"
+#include "c3d_renderer.h"
 #include "psx_recomp.h"
 #include "text_pt.h"
 #include "overlay.h"
@@ -52,6 +53,8 @@ typedef struct {
 #define P(key, field, on, save, restart) { #key, T(opt_##key), T(opt_##key##_about), &g_cfg.field, on, save, restart, 0, 0 }
 static Patch comfort[] = {
     P(better3d, better3d, 1, 0, 0),
+    P(interp, interp, 1, 0, 0),
+    P(edgefill, edgefill, 1, 0, 0),
     P(abswap, abswap, 1, 0, 0),
     P(textspeed, textspeed, 2, 0, 0),
     P(soundboost, soundboost, 2, 0, 0),
@@ -2443,8 +2446,9 @@ void ui_start(void) {
     hidSetRepeatParameters(20, 6);
     if (!draw_start()) { LOGE("no system font: the bottom screen stays empty"); return; }
     g_names_below = 1;                              /* (ui_keys.c) */
-    /* core 2, after the sound and the graphics: in the town the game leaves nothing of core 0 */
-    painter = threadCreate(painter_main, NULL, 64 * 1024, 0x38, 2, false);
+    /* core 3, after the pictures shown (or 2, after the sound and the graphics, which now and then fill it):
+     * in the town the game leaves nothing of core 0 */
+    painter = threadCreate(painter_main, NULL, 64 * 1024, 0x38, c3d_free_core(), false);
     if (!painter) painter = threadCreate(painter_main, NULL, 64 * 1024, 0x38, 0, false);
 }
 

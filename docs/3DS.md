@@ -7,10 +7,9 @@ and co-op are left out there; the linker's `--wrap` puts the 3DS versions of som
 | File | |
 |---|---|
 | `platform_3ds.c` | start, end, buttons, the frame's timing, default options |
-| `gpu_thread.c` | the PlayStation GPU's commands, carried out on the third core |
-| `gpu_pica.c`, `vshader.v.pica` | the picture drawn by the graphics chip (PICA200) |
-| `gpu_3ds.c` | the PlayStation GPU in software: the copy of VRAM, and all drawing without the chip |
-| `wide_3ds.c` | the 400x240 picture: what is widened, what keeps its shape |
+| `gpu_thread.c` | the pictures handed to the screens, the options of the drawing, test pictures |
+| `gpu_queue.c` | the PlayStation GPU's commands, carried out by a worker on the third core |
+| `c3d_renderer.c`, `psx.v.pica` | the picture drawn by the graphics chip (PICA200), behind ReFarmed's hooks for a hardware renderer |
 | `snd_thread.c`, `audio_3ds.c` | sound on the third core, and its output (needs `dspfirm.cdc`) |
 | `disc_ahead.c`, `disc_patch.c` | the disc image read ahead; a translation's sectors (`texto-<lang>.dat`) |
 | `ui.c`, `ui_draw.c`, `ui_art.c` | the bottom screen; its art is read from the player's disc image |
@@ -25,5 +24,7 @@ speed and where the time goes), `close.log` (how the last closing went) and, if 
 Keep in mind when changing the drawing: the emulator gives zeroed registers and does not show what the chip
 does while it is fed. Everything there has to be tried on a console.
 
-The in-between pictures of ReFarmed (`interp`, a camera at 60 fps) are switched off here: too slow in the
-town. The code for it is still in `gpu_pica.c`.
+`runtime/gpu.c` runs here as on the PC with Vulkan: it keeps VRAM, the wide picture, PGXP, the edge fill and
+the in-between pictures (`interp`), and gives each primitive to `c3d_renderer.c`, which keeps it until the
+picture is shown and converts the textures it needs. What the chip drew is not copied back into VRAM.
+`interp` and `edgefill` are off by default (both are in the options): they cost time in the town.
