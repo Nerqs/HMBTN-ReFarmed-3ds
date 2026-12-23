@@ -1603,7 +1603,10 @@ int  vkr_enter(int set) { (void)set; int o = g_cur_target; g_cur_target = 0; ret
      GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_XY))
 /* fine=1: the top screen's picture is drawn 800x480, and the chip shows the average of each four dots: what
  * moves takes steps of half a dot, and edges are smooth. (In VRAM: 3 MB of its 6 instead of 768 KB.) */
-int c3d_fine;
+#ifndef FINE_DEFAULT
+#define FINE_DEFAULT 0
+#endif
+int c3d_fine = FINE_DEFAULT;
 static int g_top_k = 1;             /* the top target's dots for one of the screen's, each way */
 #define BOTTOM_TRANSFER_FLAGS \
     (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565))
@@ -2586,8 +2589,10 @@ const u16 *c3d_bottom_pixels(void) {
 }
 
 /* ------------------------------------------------------------------ presentation thread */
-int c3d_present_core = 2;          /* core3=1: the New 3DS's fourth core, or its third when that one runs nothing of ours.
-                                    * Off as ownflush is (platform_3ds.c): up to 8.16 nothing of ours ran there */
+/* The core the pictures are shown from.  0: the game's own, before the game: the third has the sound and the
+ * drawing already (New 3DS).  2: beside them.  3 (core3=1): the fourth, or the third when that one runs nothing
+ * of ours; off as ownflush is (platform_3ds.c): up to 8.16 nothing of ours ran there. */
+int c3d_present_core = 0;
 static Thread g_rt;
 static LightEvent g_rt_work, g_rt_idle;
 static volatile bool g_rt_quit;
@@ -2655,10 +2660,10 @@ static void rt_start(void) {
             c3d_present_core = 2;
         }
     }
-    if (c3d_present_core == 2) {
+    if (c3d_present_core != 3) {
         bool new_3ds = false;
         APT_CheckNew3DS(&new_3ds);
-        if (!new_3ds) return;       /* the Old 3DS has no free core */
+        if (!new_3ds) return;       /* the Old 3DS shows them in turn, as before */
     }
     s32 prio = g_main_prio;   /* (the first frame may be shown from the GPU worker) */
     LightEvent_Init(&g_rt_work, RESET_ONESHOT);

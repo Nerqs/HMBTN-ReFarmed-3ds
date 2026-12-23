@@ -135,7 +135,7 @@ bool platform_set_binding(const char *key, const char *val) {
     if (!strcmp(key, "pica") || !strcmp(key, "wide")) return true;      /* (always, now) */
     if (!strcmp(key, "sndthread")) { opt_sndthread = atoi(val); return true; }
     if (!strcmp(key, "soundfill")) { opt_soundfill = atoi(val); return true; }      /* 0: exact sound, for tests */
-    if (!strcmp(key, "core3")) { c3d_present_core = atoi(val) ? 3 : 2; return true; }     /* the fourth core used (c3d_renderer.c) */
+    if (!strcmp(key, "core3")) { if (atoi(val)) c3d_present_core = 3; return true; }     /* the fourth core used (c3d_renderer.c) */
     if (!strcmp(key, "showcore")) { int c = atoi(val); if (c == 0 || c == 2 || c == 3) c3d_present_core = c; return true; }     /* where the pictures are shown from; 0: the game's own core, before it */
     if (!strcmp(key, "fine")) { c3d_fine = atoi(val); return true; }
     if (!strcmp(key, "steady")) { c3d_steady = atoi(val); return true; }
