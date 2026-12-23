@@ -1559,6 +1559,13 @@ void c3d_mid_set(int src, const float m[9], const float k[3], float h, float cx,
     g_mid.ready = true;
 }
 /* it is shown at this VBlank already, before the picture itself (gpu.c g_interp_after) */
+int c3d_show_last(int slot, int y) {       /* 1: the picture in slot, not drawn on since it was shown, once more instead of the game's */
+    const CmdSlot *s = &g_slots[slot];
+    if (!s->dirty_reset || !s->has_draw || !s->nverts) return 0;
+    g_present_slot = slot;
+    g_disp_y = y;
+    return 1;
+}
 void c3d_mid_now(void) { g_mid.use = g_mid.ready; g_mid.ready = false; g_mid.first = true; }
 static const CmdSlot *mid_slot(void) {      /* to be shown now, if there is one */
     const CmdSlot *s = &g_slots[g_mid.src];
@@ -2183,6 +2190,7 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
     f->hd_n = 0;
     pres_kept = f->top_draw;
     if (!mid) pres_main = slot;
+    else if (g_mid.first) pres_main = NULL;     /* (the picture itself is yet to come, whichever was in its slot before) */
     if (!f->top_draw) {
         g_stat_draws = g_stat_verts = 0;
         return;

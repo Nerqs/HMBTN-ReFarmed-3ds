@@ -5006,13 +5006,18 @@ static int since_flip, last_y = -1, disp_y[2] = { -1, -1 }, ilog;
 /* The 3DS's chip makes the in-between picture of the vertices it has for the next one */
 void c3d_mid_set(int src, const float m[9], const float k[3], float h, float cx, float cy, float ws, float px, float py);
 void c3d_mid_now(void);
+int c3d_show_last(int slot, int y);
 /* When the in-between picture is shown (latemid, 3ds/platform_3ds.c).  0: a VBlank after a picture came to the screen, on the
  * way to the next one, which has to be drawn by then: where the game takes about a whole VBlank to make a picture (the farm's
  * upper part) that is a matter of luck, and many were missing.  1: when a picture comes, halfway from the one before, and the
- * picture itself a VBlank after: both are always there, whatever the time they took, one VBlank later than the game shows them. */
+ * picture itself a VBlank after: both are always there, whatever the time they took, one VBlank later than the game shows them.
+ * There the game also leaves one picture for one VBlank and the next for three: the early one waits its turn (step_next), so that
+ * each has its two. */
 int g_interp_after = 1;
 static struct { uint32_t gen; int player; Camera cam; float px, py; } shown;     /* of the picture shown before */
-static int shown_hold;              /* the VBlanks it stayed */
+static int shown_hold, shown_hold1; /* the VBlanks the picture before stayed in the game's own display, and the one before that */
+static int step_owed;               /* the last one shown was in between: the picture itself comes next (its slot + 1) */
+static int step_next;               /* the picture on the game's display waits for that */
 #endif
 
 static void frame_record(const uint32_t *p, uint32_t op)
@@ -5158,7 +5163,7 @@ int gpu_render_interp(uint32_t *out, int *w, int *h)
         return 0;
     gpu_get_display(&d);
 #ifdef __3DS__
-    if (d.vram_y != last_y) shown_hold = since_flip;
+    if (d.vram_y != last_y) { shown_hold1 = shown_hold; shown_hold = since_flip; }
 #endif
     since_flip = d.vram_y == last_y ? since_flip + 1 : 1;
     last_y = d.vram_y;
@@ -5216,11 +5221,30 @@ int gpu_interp_prepare(void)
 
     BAND_SYNC();
 
-    if (!g_interp || !frec || (!TH.buf && !VK_ON) || since_flip != 1)
+    if (!g_interp || !frec || (!TH.buf && !VK_ON))
+        return 0;
+#ifdef __3DS__
+    if (!g_interp_after)
+#endif
+    if (since_flip != 1)
         return 0;
     job_gen = 0;
     gpu_get_display(&d);
     b = d.vram_y >= 240;
+#ifdef __3DS__
+    if (g_interp_after) {
+        const int owed = step_owed;
+        step_owed = 0;
+        if (since_flip == 1) {
+            step_next = 0;
+            if (owed == !b + 1 && d.enabled && !d.is_24bit && c3d_show_last(!b, disp_y[!b])) {
+                step_next = 1;
+                return 0;
+            }
+        } else if (step_next) step_next = 0;
+        else return 0;
+    }
+#endif
     cur = &frec[!b];                    /* the next frame */
     prev = &frec[b];                    /* the frame on screen */
 #ifdef __3DS__
@@ -5235,7 +5259,7 @@ int gpu_interp_prepare(void)
         shown.px = cur->px; shown.py = cur->py;
     }
     const int src = after ? b : !b;
-    const int in_pace = after ? shown_hold >= 2 && cur->gen - prev->gen - 1 < 6 : cur->gen - prev->gen == 2;
+    const int in_pace = after ? (shown_hold >= 2 || shown_hold1 >= 2) && cur->gen - prev->gen - 1 < 6 : cur->gen - prev->gen == 2;
 #else
     const int src = !b, in_pace = cur->gen - prev->gen == 2;
 #endif
@@ -5299,7 +5323,7 @@ int gpu_interp_prepare(void)
         }
     }
     c3d_mid_set(src, job->m, job->k, job->h, job->ofx, job->ofy, job->ws, sx, sy);
-    if (after) c3d_mid_now();
+    if (after) { c3d_mid_now(); step_owed = src + 1; }
     else job_gen = cur->gen;
     return 0;
 #endif
@@ -5365,6 +5389,9 @@ void gpu_interp_work(int part)
 void gpu_interp_late(void)
 {
     job_gen = 0;
+#ifdef __3DS__
+    step_owed = step_next = 0;
+#endif
 }
 
 /* counts everything that can change the picture shown (gpu_changes) */

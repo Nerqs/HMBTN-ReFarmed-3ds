@@ -114,6 +114,7 @@ void gpu_frame_present(const uint32_t *m) {
         if (f) { fprintf(f, "%d,%08lX\n", frame, (unsigned long)hash_words(gpu_vram(), 1 << 20)); fflush(f); }
     }
     last_wide = display_wide((int)m[0], (int)m[1]);
+    if (hurried) gpu_interp_late();                    /* (nothing in between is owed after it) */
     if (skip || !hw) return;
     if (g_interp && !hurried) {                       /* in-between pictures: this one, and the next one's redraw */
         int w = 0, h = 0;
