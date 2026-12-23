@@ -451,6 +451,9 @@ void platform_frame(void) {
 }
 
 /* ------------------------------------------------------------------ the rest of what the runtime asks for */
+#ifndef OVERCLOCK_DEFAULT
+#define OVERCLOCK_DEFAULT 100
+#endif
 /* What ReFarmed changes when hmbtn.ini says nothing: what saves waiting and effort is on, what
  * changes the rules of the game is off (the bottom screen switches all of it). */
 void port_defaults(void) {
@@ -465,7 +468,7 @@ void port_defaults(void) {
     g_cfg.emptybag = g_cfg.doorreach = g_cfg.eggreach = g_cfg.giftback = 1;
     g_cfg.textspeed = 2;
     g_cfg.soundboost = 2;
-    g_cfg.overclock = 100;
+    g_cfg.overclock = OVERCLOCK_DEFAULT;             /* the PS1's processor, in percent (hmbtn.ini: overclock) */
     g_cfg.dualshock = 0;
     g_cfg.draw_threads = 0;
 }
