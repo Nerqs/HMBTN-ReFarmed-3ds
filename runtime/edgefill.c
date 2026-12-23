@@ -77,7 +77,7 @@ typedef struct { int col, dx, dy, dz, depth; } Copy;
 
 static Column cols[MAX_COLS];
 static int ncols;
-static struct { uint32_t off; uint16_t part; } polys[MAX_POLYS];
+static struct { uint32_t off; uint16_t part, run; } polys[MAX_POLYS];      /* run: polygons of the part one after the other in memory from this one on */
 static int npolys;
 static uint32_t area_hash;
 static int area_n = -1;
@@ -163,6 +163,7 @@ static void build(uint32_t table, uint32_t points, int n) {
             if (under) continue;
             polys[npolys].off = offs[a];
             polys[npolys].part = (uint16_t)parts[a];
+            polys[npolys].run = 1;
             npolys++;
             col->count++;
             if (box[a][0] < col->x0) col->x0 = box[a][0];
@@ -171,6 +172,11 @@ static void build(uint32_t table, uint32_t points, int n) {
             if (box[a][5] > col->z1) col->z1 = box[a][5];
             if (box[a][2] < col->y0) col->y0 = box[a][2];
             if (box[a][3] > col->y1) col->y1 = box[a][3];
+        }
+        for (int j = col->first + col->count - 2; j >= col->first; j--) {
+            int vo[4];
+            if (polys[j].part == polys[j + 1].part && polys[j + 1].run < 0xFFFF &&
+                polys[j].off + (uint32_t)packet(MEM_R32(table + polys[j].off), vo) == polys[j + 1].off) polys[j].run = (uint16_t)(polys[j + 1].run + 1);
         }
         /* the height of its ground along its four sides: a copy outward is raised or lowered by
          * the rise across it (outer side - inner side), so that it meets the edge (a bank at the
@@ -222,12 +228,20 @@ static int covered(int x0, int x1, int z0, int z1) {
 static struct {
     uint64_t uncovered;
     int ex, ez, sx, sz;
+    int first;                                             /* its offsets in edge_offs, in the order of the mask's bits */
 } edge_cols[MAX_COLS];
+/* the offsets themselves, worked out once (the ARM11 has no division): dy without the raising by the slack */
+typedef struct { int16_t a, b; int dx, dy, dz; } EdgeOff;
+static EdgeOff *edge_offs;
 
-static void build_edge_columns(int overlap) {
+static int build_edge_columns(int overlap) {
+    int n = 0;
+    if (!edge_offs) edge_offs = malloc(MAX_COLS * (REACH + 1) * (REACH + 1) * sizeof *edge_offs);
+    if (!edge_offs) return 0;
     for (int k = 0; k < ncols; k++) {
         const Column *col = &cols[k];
         edge_cols[k].uncovered = 0;
+        edge_cols[k].first = n;
         if (!col->count) continue;
         int ex = find_col(col->x + CELL, col->z) < 0 ? 1 : find_col(col->x - CELL, col->z) < 0 ? -1 : 0;
         int ez = find_col(col->x, col->z + CELL) < 0 ? 1 : find_col(col->x, col->z - CELL) < 0 ? -1 : 0;
@@ -241,10 +255,15 @@ static void build_edge_columns(int overlap) {
             for (int b = 0; b <= (ez ? REACH : 0); b++) {
                 if (!a && !b) continue;
                 int dx = ex * a * (sx - overlap), dz = ez * b * (sz - overlap);
-                if (!covered(col->x0 + dx, col->x1 + dx, col->z0 + dz, col->z1 + dz))
-                    edge_cols[k].uncovered |= UINT64_C(1) << (a * (REACH + 1) + b);
+                if (covered(col->x0 + dx, col->x1 + dx, col->z0 + dz, col->z1 + dz)) continue;
+                edge_cols[k].uncovered |= UINT64_C(1) << (a * (REACH + 1) + b);
+                EdgeOff *o = &edge_offs[n++];
+                o->a = (int16_t)a; o->b = (int16_t)b;
+                o->dx = dx; o->dz = dz;
+                o->dy = (a * ex * col->rise_x * (sx - overlap) / sx) + (b * ez * col->rise_z * (sz - overlap) / sz);
             }
     }
+    return 1;
 }
 
 typedef struct { int32_t r[9], t[3], h, left, right, top, bottom; } View;   /* bounds: projection units about the centre */
@@ -1046,27 +1065,47 @@ void edge_fill(CPU *c) {
     int overlap = eo ? atoi(eo) : farm ? FARM_OVERLAP : OVERLAP, slack_pct = es ? atoi(es) : farm ? 100 : 0;
     static int edge_overlap;
     if (area_changed || overlap != edge_overlap) {
-        build_edge_columns(overlap);
+        if (!build_edge_columns(overlap)) return;
         edge_overlap = overlap;
     }
     /* the copies that can be seen, one per spot */
     static Copy copies[MAX_COPIES];
     static uint32_t spots[SPOTS];
+    static uint16_t spot_frame[SPOTS], frame;               /* a spot counts only if taken this frame: no clearing of 32 KB each time */
     int ncopies = 0;
-    memset(spots, 0, sizeof spots);
+    if (!++frame) { memset(spot_frame, 0, sizeof spot_frame); frame = 1; }
     for (int k = 0; k < ncols && ncopies < MAX_COPIES; k++) {
         const Column *col = &cols[k];
-        int ex = edge_cols[k].ex, ez = edge_cols[k].ez;
-        int sx = edge_cols[k].sx, sz = edge_cols[k].sz;
-        for (uint64_t mask = edge_cols[k].uncovered; mask && ncopies < MAX_COPIES; mask &= mask - 1) {
-            unsigned index = __builtin_ctzll(mask);
-            int a = index / (REACH + 1), b = index % (REACH + 1);
-            int dx = ex * a * (sx - overlap), dz = ez * b * (sz - overlap), dy = (a * ex * col->rise_x * (sx - overlap) / sx) + (b * ez * col->rise_z * (sz - overlap) / sz);
-            /* the camera outside the edge a copy meets sees the edge's cliff (undrawn) if the copy is lower:
-             * raise it; the camera inside sees the copy's own cliff if it is higher: lower it. Once per
-             * axis it is shifted along, so that copies next to each other keep meeting */
-            if (a) dy += (cam[0] - (ex > 0 ? col->x1 : col->x0)) * ex > 0 ? -(col->slack_x * slack_pct / 100) : (col->slack_x * slack_pct / 100);
-            if (b) dy += (cam[2] - (ez > 0 ? col->z1 : col->z0)) * ez > 0 ? -(col->slack_z * slack_pct / 100) : (col->slack_z * slack_pct / 100);
+        int ex = edge_cols[k].ex, ez = edge_cols[k].ez, count = __builtin_popcountll(edge_cols[k].uncovered);
+        if (!count) continue;
+        const EdgeOff *off = &edge_offs[edge_cols[k].first];
+        /* the camera outside the edge a copy meets sees the edge's cliff (undrawn) if the copy is lower:
+         * raise it; the camera inside sees the copy's own cliff if it is higher: lower it. Once per
+         * axis it is shifted along, so that copies next to each other keep meeting */
+        int up_a = col->slack_x * slack_pct / 100, up_b = col->slack_z * slack_pct / 100;
+        if ((cam[0] - (ex > 0 ? col->x1 : col->x0)) * ex > 0) up_a = -up_a;
+        if ((cam[2] - (ez > 0 ? col->z1 : col->z0)) * ez > 0) up_b = -up_b;
+        for (int m = 0, row_end = 0; m < count && ncopies < MAX_COPIES; m++) {
+#ifdef __3DS__
+            if (m == row_end) {                            /* a row of copies: all of it out of the picture, most of the time */
+                int x = off[m].dx, y0 = off[m].dy, y1 = y0, z0 = off[m].dz, z1 = z0;
+                for (row_end = m + 1; row_end < count && off[row_end].a == off[m].a; row_end++) {
+                    const EdgeOff *q = &off[row_end];
+                    if (q->dy < y0) y0 = q->dy;
+                    if (q->dy > y1) y1 = q->dy;
+                    if (q->dz < z0) z0 = q->dz;
+                    if (q->dz > z1) z1 = q->dz;
+                }
+                y0 += col->y0 - abs(up_a) - abs(up_b); y1 += col->y1 + abs(up_a) + abs(up_b);
+                z0 += col->z0; z1 += col->z1;
+                const int mid[3] = {(col->x0 + col->x1) / 2 + x, (y0 + y1) / 2, (z0 + z1) / 2};
+                const int half[3] = {(col->x1 - col->x0 + 1) / 2, (y1 - y0 + 1) / 2, (z1 - z0 + 1) / 2};
+                if (none_in_view(&v, mid, half)) { m = row_end - 1; continue; }
+            }
+#else
+            (void)row_end;
+#endif
+            int dx = off[m].dx, dz = off[m].dz, dy = off[m].dy + (off[m].a ? up_a : 0) + (off[m].b ? up_b : 0);
             if (abs(dy) > DY_MAX) continue;
             int x0 = col->x0 + dx, x1 = col->x1 + dx, z0 = col->z0 + dz, z1 = col->z1 + dz;
             int depth = in_view(&v, x0, x1, col->y0 + dy, col->y1 + dy, z0, z1);
@@ -1074,8 +1113,9 @@ void edge_fill(CPU *c) {
             /* the spot of the grid it covers (its middle), once */
             int gx = floor_div((x0 + x1) / 2, CELL), gz = floor_div((z0 + z1) / 2, CELL);
             uint32_t key = ((uint32_t)(gx & 0xFFFF) << 16 | (uint32_t)(gz & 0xFFFF)) + 1u, slot = (key * 2654435761u) % SPOTS;
-            while (spots[slot] && spots[slot] != key) slot = (slot + 1) % SPOTS;
-            if (spots[slot]) continue;
+            while (spot_frame[slot] == frame && spots[slot] != key) slot = (slot + 1) % SPOTS;
+            if (spot_frame[slot] == frame) continue;
+            if (key) spot_frame[slot] = frame;             /* (the spot -1, -1 has key 0 and is never taken, as it always was) */
             spots[slot] = key;
             copies[ncopies].col = k; copies[ncopies].dx = dx; copies[ncopies].dy = dy; copies[ncopies].dz = dz; copies[ncopies].depth = depth;
             ncopies++;
@@ -1117,15 +1157,18 @@ void edge_fill(CPU *c) {
         gte_write_ctrl(5, (uint32_t)(v.t[0] + (int32_t)((v.r[0] * dx + v.r[1] * dy + v.r[2] * dz) >> 12)));
         gte_write_ctrl(6, (uint32_t)(v.t[1] + (int32_t)((v.r[3] * dx + v.r[4] * dy + v.r[5] * dz) >> 12)));
         gte_write_ctrl(7, (uint32_t)(v.t[2] + (int32_t)((v.r[6] * dx + v.r[7] * dy + v.r[8] * dz) >> 12)));
-        for (int j = 0; j < col->count; j++) {
-            if (MEM_R32(set + 280) + 64u > limit) { full = 1; break; }
+        for (int j = 0; j < col->count;) {
+            uint32_t used = MEM_R32(set + 280), run = polys[col->first + j].run;
+            if (used + 64u > limit) { full = 1; break; }
+            if (run > (limit - used) / 64u) run = (limit - used) / 64u;   /* (a polygon takes less than 64 bytes: then again) */
             uint32_t from = table + 28u * polys[col->first + j].part;
             for (int k = 0; k < 7; k++) MEM_W32(obj + 4u * k, MEM_R32(from + 4u * k));
-            MEM_W32(obj + 16, polys[col->first + j].off);    /* its one polygon */
-            MEM_W32(obj + 20, 1);
+            MEM_W32(obj + 16, polys[col->first + j].off);    /* the polygons that follow each other in one go */
+            MEM_W32(obj + 20, run);
             c->r[4] = table;
             c->r[5] = obj;
             call_addr(c, PART_DRAW);
+            j += (int)run;
         }
     }
     g_cycle_scale = scale;
