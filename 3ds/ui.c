@@ -1423,8 +1423,9 @@ static void draw_hearts_in(int x, int y, int v, u16 full) {      /* 0-255: ten h
                 if (shape[j] >> k & 1) draw_dot(x + k, y + j, v >= (i + 1) * 25 ? (j == 1 && k == 2 ? PALE : full) : v >= i * 25 + 13 && k < 4 ? full : SHUT);
 }
 static void draw_hearts(int x, int y, int v) { draw_hearts_in(x, y, v, RED); }
-/* A bachelorette's love (+4 of her record, 0-65535) is what the game counts for her: her friendship (+2), which this page showed,
- * hardly moves.  Her hearts have the colour of the heart in her talks, and are all full where it turns red. */
+/* A bachelorette's love (+4 of her record, 0-65535) is counted apart from her friendship (+2): two rows. The love's hearts
+ * have the colour of the heart in her talks, and are all full where it turns red; the friendship's are blue. */
+#define FRIEND_BLUE RGB(64, 164, 236)
 #define GIRLS 5                                     /* the first of people[] */
 static int love_hearts(int love) { return love >= 60000 ? 250 : love * 250 / 60000; }
 static u16 love_colour(int love) {
@@ -1997,12 +1998,13 @@ static void page_crops(void) {
 }
 
 /* the people's page has the Harvest Sprites after the others */
-typedef struct { const char *name; u32 rec; int id, hearts, place, season, day; u16 heart; bool elf, talked, gave; } Person;
+typedef struct { const char *name; u32 rec; int id, hearts, friends, place, season, day; u16 heart; bool elf, talked, gave; } Person;
 static Person person_at(int i) {
     Person p;
     memset(&p, 0, sizeof p);
     p.elf = i >= COUNT(people);
     p.heart = RED;
+    p.friends = -1;                                 /* (a second row: the bachelorettes only) */
     if (p.elf) {
         u32 r = ELF(i - COUNT(people));
         p.name = elves[i - COUNT(people)].name;
@@ -2017,7 +2019,7 @@ static Person person_at(int i) {
         p.name = people[i].name;
         p.id = people[i].id;
         p.hearts = MEM_R16(r + 2) & 255;
-        if (i < GIRLS) { int love = MEM_R16(r + 4); p.hearts = love_hearts(love); p.heart = love_colour(love); }
+        if (i < GIRLS) { int love = MEM_R16(r + 4); p.friends = p.hearts; p.hearts = love_hearts(love); p.heart = love_colour(love); }
         p.talked = (f & 0x400) != 0;
         p.gave = (f & 0x200) != 0;
         p.place = place_of(s16_at(r + 20));
@@ -2025,6 +2027,11 @@ static Person person_at(int i) {
     }
     if (p.season < 0 || p.season > 3 || p.day < 1 || p.day > 30) p.day = 0;
     return p;
+}
+static void draw_person_hearts(int x, int y, const Person *p) {
+    if (p->friends < 0) { draw_hearts_in(x, y, p->hearts, p->heart); return; }
+    draw_hearts_in(x, y - 4, p->hearts, p->heart);
+    draw_hearts_in(x, y + 4, p->friends, FRIEND_BLUE);
 }
 static const char *whereabouts(const Person *p) {
     if (p->elf) return p->place ? T(hired) : T(elf);
@@ -2060,7 +2067,7 @@ static void page_person(int i) {
     draw_window(2, H_HEAD + 1, 316, Y_LIKES - H_HEAD - 2);
     draw_face(i, 8, H_HEAD + 5);
     art_text(38, H_HEAD + 10, 1, LEFT, INK, 56, p.name);
-    draw_hearts_in(98, H_HEAD + 13, p.hearts, p.heart);
+    draw_person_hearts(98, H_HEAD + 13, &p);
     draw_well(X_BACK, H_HEAD + 5, 64, 20, WELL);
     art_text(X_BACK + 32, H_HEAD + 9, 1, CENTER, INK, 60, T(back));
     bool today = p.day && p.season == s16_at(TIME + 2) && p.day == s16_at(TIME + 4) + 1;
@@ -2130,7 +2137,7 @@ static void page_people(void) {
         Person p = person_at(i);
         draw_face(i, 8, y + 8);
         art_text(40, y + 8, 1, LEFT, INK, 54, p.name);
-        draw_hearts_in(96, y + 10, p.hearts, p.heart);
+        draw_person_hearts(96, y + 10, &p);
         art_text(306, y + 8, 1, RIGHT, SOFT, 116, whereabouts(&p));
         if (!p.elf) art_text(40, y + 23, 1, LEFT, p.talked ? GREEN : SHUT, 0, p.talked ? T(talked) : T(talk));
         art_text(112, y + 23, 1, LEFT, p.gave ? GREEN : SHUT, 0, p.gave ? T(gave) : T(gift));
