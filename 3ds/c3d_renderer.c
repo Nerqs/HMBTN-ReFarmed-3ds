@@ -147,6 +147,7 @@ static C3D_RenderTarget *g_hold_target = NULL;
 static volatile int t3_held;
 static volatile int t3_target;          /* the top screen's third buffer (t3_*, below) */
 static const void *t3_front;
+static bool pres_kept;                  /* the picture shown last may be shown again (pres_repeat, below) */
 
 static DVLB_s *g_dvlb = NULL;
 static shaderProgram_s g_prog;
@@ -1559,6 +1560,7 @@ void c3d_reset_state(void) {
         g_slots[i].dirty_reset = false;
     }
     g_hd_overlay_n = 0;
+    pres_kept = false;
 }
 
 static void rt_stop(void);
@@ -1824,10 +1826,23 @@ void c3d_view(int dark, bool hold, bool below) {
     view_below = below && hold;
 }
 
+/* The game shows each picture for two VBlanks or more, and sends the next one's sprites to VRAM meanwhile:
+ * the textures of a picture already shown can't be taken from there again (the field objects broke). What
+ * was made for it the first time (g_pres_top, its textures in the cache) is kept as it is. */
+static const CmdSlot *pres_main;    /* the last one of the game's own shown: slot 0 or 1 */
+static bool pres_repeat(void) {
+    const CmdSlot *slot = &g_slots[g_present_slot];
+    const PresFrame *f = &g_pres;
+    if (g_use_interp_slot && g_slots[2].has_draw && g_slots[2].nverts > 0) return false;
+    return pres_kept && slot == pres_main && slot->dirty_reset && g_disp_shown && f->disp_x == g_disp_x &&
+           f->disp_y == g_disp_y && f->disp_w == g_disp_w && f->disp_h == g_disp_h;
+}
+
 /* again: the picture shown last once more (the pause) */
 static void prepare_frame(int wide, int sync_draw, bool again) {
     PresFrame *f = &g_pres;
     static CmdSlot *last;
+    const bool keep = pres_kept && (again || pres_repeat());
     f->wide = wide;
     f->sync_draw = sync_draw;
     g_frame_seq++;
@@ -1841,12 +1856,14 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
         if (slot == &g_slots[2]) { mid_frames++; mid_draws += slot->nbatches; }
     }
 
-    f->clear_color = g_disp_shown ? slot->clear_color : 0x000000FFu;
-    f->disp_x = g_disp_x;
-    f->disp_y = g_disp_y;
-    f->disp_w = g_disp_w;
-    f->disp_h = g_disp_h;
-    f->scale = g_scale;
+    if (!keep) {
+        f->clear_color = g_disp_shown ? slot->clear_color : 0x000000FFu;
+        f->disp_x = g_disp_x;
+        f->disp_y = g_disp_y;
+        f->disp_w = g_disp_w;
+        f->disp_h = g_disp_h;
+        f->scale = g_scale;
+    }
     f->dark = view_dark;
     f->hold = view_hold;
     f->hold_new = view_hold_new;
@@ -1856,8 +1873,11 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
     view_hold_new = false;
     f->label = -1;
     if (f->dark >= 16 || f->below) f->label = tex_cache_get(0, 896, 0, 896, 254, V_ALL, 0x0F0F0F0Full);     /* the game's letters */
+    if (keep) return;
     f->top_draw = g_disp_shown && slot->has_draw && slot->nverts > 0;
     f->hd_n = 0;
+    pres_kept = f->top_draw;
+    if (slot != &g_slots[2]) pres_main = slot;
     if (!f->top_draw) {
         g_stat_draws = g_stat_verts = 0;
         return;
@@ -2510,6 +2530,12 @@ static void rt_stop(void) {
 void c3d_present_frame(int wide, int sync_draw, bool again) {
     if (!g_c3d_inited) return;
     if (!g_rt_tried) rt_start();
+    /* on the screen already, nothing over it: it stays (half the work, as up to 8.16) */
+    if (!again && !view_hold && !view_hold_new && !view_below && g_pres.dark == view_dark && !g_pres.hold &&
+        !g_pres.below && g_pres.wide == wide && pres_repeat()) {
+        g_use_interp_slot = 0;
+        return;
+    }
 
     u64 t0 = svcGetSystemTick();
     if (g_rt_on) {
