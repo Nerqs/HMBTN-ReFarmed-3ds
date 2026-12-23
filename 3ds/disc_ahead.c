@@ -70,17 +70,48 @@ static void ask(u32 lba) {
     LightEvent_Signal(&go);
 }
 
+/* a stream read from memory goes on after it, on the disc */
+static void goes_on(u32 end) {
+    if (busy && LightEvent_TryWait(&done)) busy = false;    /* (what the stream before had asked) */
+    if (!busy && !has(&piece[!now], end) && !has(&piece[now], end)) ask(end);
+}
+
 static const u8 *in_kept(u32 lba) {
     for (int i = 0; i < 2; i++) {
         u32 at = lba - kept[i].lba;
         if (at >= kept[i].there) continue;
         __dmb();
-        u32 end = kept[i].lba + kept[i].n;
-        if (i == 1 && busy && LightEvent_TryWait(&done)) busy = false;      /* (what the stream before had asked) */
-        if (i == 1 && !busy && !has(&piece[!now], end) && !has(&piece[now], end)) ask(end);        /* a stream: it goes on after it */
+        if (i == 1) goes_on(kept[i].lba + kept[i].n);
         return kept[i].data + at * SECTOR;
     }
     return NULL;
+}
+
+/* Where streams began (music starts over there, ambience comes back): the first piece of the last few stays
+ * in memory, and what follows it is read meanwhile. */
+#define HEADS 12
+#define NONE 0xFFFFFFFFu
+static struct { u8 *data; u32 lba, n, last; } head[HEADS];
+static u32 head_lba = NONE, head_turn;      /* the start of the one now beginning, to be kept once read */
+static const u8 *in_heads(u32 lba) {
+    for (int i = 0; i < HEADS; i++) {
+        if (!head[i].n || lba - head[i].lba >= head[i].n) continue;
+        head[i].last = ++head_turn;
+        goes_on(head[i].lba + head[i].n);
+        return head[i].data + (lba - head[i].lba) * SECTOR;
+    }
+    return NULL;
+}
+static void head_keep(const Piece *p, u32 lba) {
+    int old = 0;
+    for (int i = 1; i < HEADS; i++) if (head[i].last < head[old].last) old = i;
+    head[old].n = 0;
+    if (!head[old].data && !(head[old].data = malloc(PIECE * SECTOR))) return;
+    const u32 n = p->n - (lba - p->lba);
+    memcpy(head[old].data, p->data + (lba - p->lba) * SECTOR, n * SECTOR);
+    head[old].lba = lba;
+    head[old].n = n;
+    head[old].last = ++head_turn;
 }
 
 static void reader_main(void *arg) {
@@ -123,14 +154,35 @@ void disc_ahead_stop(void) {
 u32 disc_sectors_read;                      /* (for the log, as disc_kept_read) */
 static void settle(void) { if (busy) { LightEvent_Wait(&done); busy = false; } }
 
+/* is it in memory? If not it is asked for: a stream's sector may come a little later (cdrom.c) */
+bool disc_ahead_ready(u32 lba) {
+    if (!reader || quit || in_kept(lba) || in_heads(lba) || has(&piece[now], lba)) return true;
+    if (busy && LightEvent_TryWait(&done)) busy = false;
+    if (busy) return false;
+    if (has(&piece[!now], lba)) return true;
+    ask(lba);
+    return false;
+}
+
+/* the drive's head moves there: the reading begins now, not when the first sector is due */
+void disc_ahead_seek(u32 lba, bool stream) {
+    head_lba = stream ? lba : NONE;
+    disc_ahead_ready(lba);
+}
+
 int disc_ahead_read(FILE *disc, FILE *patch, u32 lba, u8 *buf) {
     const u8 *k = in_kept(lba);
+    if (!k) k = in_heads(lba);
     if (!k && !has(&piece[now], lba)) {
         settle();
         if (has(&piece[!now], lba)) now = !now;
         else fill(&piece[now], lba, disc, patch);
         if (!piece[now].n) return 0;
         if (reader && !quit) ask(piece[now].lba + piece[now].n);        /* the next one */
+    }
+    if (lba == head_lba) {
+        if (!k) head_keep(&piece[now], lba);
+        head_lba = NONE;
     }
     if (k) disc_kept_read++;
     memcpy(buf, k ? k : piece[now].data + (lba - piece[now].lba) * SECTOR, SECTOR);

@@ -1601,12 +1601,13 @@ int  vkr_enter(int set) { (void)set; int o = g_cur_target; g_cur_target = 0; ret
 #define FINE_TRANSFER_FLAGS \
     (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) | \
      GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_XY))
-/* fine=1: the top screen's picture is drawn 800x480, and the chip shows the average of each four dots: what
+/* fine (New 3DS; fine=0: off): the top screen's picture is drawn 800x480, and the chip shows the average of each four dots: what
  * moves takes steps of half a dot, and edges are smooth. (In VRAM: 3 MB of its 6 instead of 768 KB.) */
 #ifndef FINE_DEFAULT
-#define FINE_DEFAULT 0
+#define FINE_DEFAULT 1
 #endif
 int c3d_fine = FINE_DEFAULT;
+extern uint32_t g_interp_no[4];     /* gpu.c */
 static int g_top_k = 1;             /* the top target's dots for one of the screen's, each way */
 #define BOTTOM_TRANSFER_FLAGS \
     (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565))
@@ -1621,7 +1622,9 @@ bool c3d_gpu_init(void) {
 
     g_top_k = 1;
     g_top_target = NULL;
-    if (c3d_fine) {
+    bool new_3ds = false;
+    APT_CheckNew3DS(&new_3ds);
+    if (c3d_fine && new_3ds) {
         g_top_target = C3D_RenderTargetCreate(480, 800, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
         if (g_top_target) g_top_k = 2;
         else LOGW("c3d: no VRAM for the fine picture");
@@ -2134,6 +2137,7 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
     CmdSlot *slot = &g_slots[g_present_slot];
     if (again && last) slot = last;
     const bool mid = !again && mid_slot();
+    if (!again && g_mid.use && !mid) g_interp_no[3]++;
     if (mid) slot = &g_slots[g_mid.src];
     if (!again) {
         g_mid.use = false;

@@ -5189,6 +5189,12 @@ int gpu_render_interp(uint32_t *out, int *w, int *h)
 /* After the first VBlank of a frame is shown: the next frame is drawn already. Sets up its redraw
  * with the camera halfway back to this frame's, for gpu_interp_work (the worker thread) to do
  * while the game goes on. 0: none (a menu, a camera cut, a slowdown...). */
+#ifdef __3DS__
+uint32_t g_interp_no[4];            /* why there was no in-between picture: a menu, no camera or another pace, a cut, the renderer */
+#define INTERP_NO(why) g_interp_no[why]++
+#else
+#define INTERP_NO(why) ((void)0)
+#endif
 int gpu_interp_prepare(void)
 {
     const FrameRec *cur, *prev;
@@ -5209,15 +5215,21 @@ int gpu_interp_prepare(void)
         fprintf(stderr, "interp: y %d gen %u/%u n %d/%d cam %u/%u t %.0f %.0f %.0f p %.1f %.1f\n", d.vram_y,
                 cur->gen, prev->gen, cur->n, prev->n, cur->cam.gen, prev->cam.gen, cur->cam.t[0], cur->cam.t[1],
                 cur->cam.t[2], cur->px, cur->py);
-    if (!d.enabled || d.is_24bit || disp_y[!b] < 0 || gpu_display_menu() || (buf_menu[!b] && buf_menu[!b] == buf_drawn[!b]))
+    if (!d.enabled || d.is_24bit || disp_y[!b] < 0 || gpu_display_menu() || (buf_menu[!b] && buf_menu[!b] == buf_drawn[!b])) {
+        INTERP_NO(0);
         return 0;
-    if (!cur->n || cur->full || !cur->cam.gen || !prev->cam.gen || cur->gen - prev->gen != 2)
+    }
+    if (!cur->n || cur->full || !cur->cam.gen || !prev->cam.gen || cur->gen - prev->gen != 2) {
+        INTERP_NO(1);
         return 0;
+    }
     for (k = 0; k < 9; k++)
         diff += fabsf(cur->cam.r[k] - prev->cam.r[k]);
     dt = fabsf(cur->cam.t[0] - prev->cam.t[0]) + fabsf(cur->cam.t[1] - prev->cam.t[1]) + fabsf(cur->cam.t[2] - prev->cam.t[2]);
-    if (diff > 0.1f || dt > 600.0f || cur->cam.h != prev->cam.h || !inv3(cur->cam.r, ri))     /* a camera cut */
+    if (diff > 0.1f || dt > 600.0f || cur->cam.h != prev->cam.h || !inv3(cur->cam.r, ri)) {    /* a camera cut */
+        INTERP_NO(2);
         return 0;
+    }
 
     /* P' = Rm Rc^-1 (P - Tc) + Tm, with Rm, Tm halfway between the two cameras */
     for (k = 0; k < 9; k++)

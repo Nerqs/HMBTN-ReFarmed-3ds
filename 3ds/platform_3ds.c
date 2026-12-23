@@ -19,6 +19,7 @@ bool g_pad_connected[2];
 static int ready;
 static const char *volatile main_stage = "start";
 static FILE *perf;
+extern uint32_t g_interp_no[4];                       /* gpu.c: in-between pictures not made, and why (in all) */
 static bool new_3ds;
 static aptHookCookie apt_cookie;
 
@@ -289,7 +290,7 @@ int platform_init(void) {
     rename(DATA_DIR "perf.csv", DATA_DIR "perf.old");
     threadCreate(watchdog, NULL, 32 * 1024, 0x2D, gpu_core >= 0 ? 2 : 0, true);
     perf = fopen(DATA_DIR "perf.csv", "w");
-    if (perf) fprintf(perf, "snd_ms,pica_ms,draws,decodes,readbacks,pica_wait_ms,better3d,mids,frame,fps,work_ms,work_max_ms,game_ms,spu_ms,cd_ms,wait_ms,gpu_ms,present_ms,shown,gaps,func,filled\n");
+    if (perf) fprintf(perf, "snd_ms,pica_ms,draws,decodes,readbacks,pica_wait_ms,better3d,mids,frame,fps,work_ms,work_max_ms,game_ms,spu_ms,cd_ms,wait_ms,gpu_ms,present_ms,shown,gaps,func,filled,no_menu,no_pace,no_cut,no_draw\n");
     sd_file(SD_PERF, perf);
     ready = 1;
     work_start = next_frame = sec_start = svcGetSystemTick();
@@ -346,8 +347,9 @@ static void update_stats(int frame) {
     ui_meter(m);
     ld = a; lc = b; lr = r; lw = w; last_snd = sn;
     if (perf) {
-        len += snprintf(row + len, sizeof row - (size_t)len, "%d,%.1f,%.2f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%lu,%08lX,%lu\n", frame, fps, work, ms(t_work_max),
-                game, spu, cd, wait, gpu, pre, shown, (unsigned long)audio_gaps, (unsigned long)g_cpu.cur_func, (unsigned long)snd_filled);
+        len += snprintf(row + len, sizeof row - (size_t)len, "%d,%.1f,%.2f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%lu,%08lX,%lu,%lu,%lu,%lu,%lu\n", frame, fps, work, ms(t_work_max),
+                game, spu, cd, wait, gpu, pre, shown, (unsigned long)audio_gaps, (unsigned long)g_cpu.cur_func, (unsigned long)snd_filled,
+                (unsigned long)g_interp_no[0], (unsigned long)g_interp_no[1], (unsigned long)g_interp_no[2], (unsigned long)g_interp_no[3]);
         if (len < (int)sizeof row) sd_line(SD_PERF, row, len);
     }
 #ifdef GPU_PROFILE
