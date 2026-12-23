@@ -268,4 +268,5 @@ void snd_thread_stop(void) {
     threadJoin(worker, U64_MAX);
     threadFree(worker);
     worker = NULL;
+    LOGI("sound made sample by sample: %lu of %lu", (unsigned long)spu_exact, (unsigned long)spu_total);
 }
