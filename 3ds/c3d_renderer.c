@@ -183,6 +183,7 @@ static int g_present_slot = 0;      /* slot to draw on top screen */
 /* the in-between picture (c3d_mid_set): the next one, already recorded, with the camera moved by the chip */
 static struct {
     bool ready, use;                /* made for the VBlank after this one; to be shown now */
+    bool first;                     /* the picture itself is shown after it, not before */
     int src;                        /* the recorded slot it shows */
     float m[3][4];                  /* (x - cx) z, (y - cy) z, z, 1 -> its x and y times z, z */
     float cx, cy, px, py;           /* the projection's centre, without the drawing offset; the player's own step */
@@ -1554,8 +1555,11 @@ void c3d_mid_set(int src, const float m[9], const float k[3], float h, float cx,
     g_mid.cx = cx; g_mid.cy = cy;
     g_mid.px = px; g_mid.py = py;
     g_mid.src = src;
+    g_mid.first = false;
     g_mid.ready = true;
 }
+/* it is shown at this VBlank already, before the picture itself (gpu.c g_interp_after) */
+void c3d_mid_now(void) { g_mid.use = g_mid.ready; g_mid.ready = false; g_mid.first = true; }
 static const CmdSlot *mid_slot(void) {      /* to be shown now, if there is one */
     const CmdSlot *s = &g_slots[g_mid.src];
     return g_mid.use && s->has_draw && s->nverts > 0 && !s->dirty_reset && s->moves && !s->no_mid ? s : NULL;
@@ -2218,7 +2222,7 @@ static void prepare_frame(int wide, int sync_draw, bool again) {
         memcpy(&f->hd_q[f->hd_n * 6], q, sizeof q);
         f->hd_slot[f->hd_n++] = rs;
     }
-    if (!again && !mid) slot->dirty_reset = true;
+    if (!again && (!mid || g_mid.first)) slot->dirty_reset = true;    /* (shown, and never drawn on any more) */
 }
 
 static void use_verts(const PsxVertex *v) {

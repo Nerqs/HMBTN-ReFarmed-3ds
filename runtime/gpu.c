@@ -5005,6 +5005,14 @@ static int since_flip, last_y = -1, disp_y[2] = { -1, -1 }, ilog;
 #ifdef __3DS__
 /* The 3DS's chip makes the in-between picture of the vertices it has for the next one */
 void c3d_mid_set(int src, const float m[9], const float k[3], float h, float cx, float cy, float ws, float px, float py);
+void c3d_mid_now(void);
+/* When the in-between picture is shown (latemid, 3ds/platform_3ds.c).  0: a VBlank after a picture came to the screen, on the
+ * way to the next one, which has to be drawn by then: where the game takes about a whole VBlank to make a picture (the farm's
+ * upper part) that is a matter of luck, and many were missing.  1: when a picture comes, halfway from the one before, and the
+ * picture itself a VBlank after: both are always there, whatever the time they took, one VBlank later than the game shows them. */
+int g_interp_after = 1;
+static struct { uint32_t gen; int player; Camera cam; float px, py; } shown;     /* of the picture shown before */
+static int shown_hold;              /* the VBlanks it stayed */
 #endif
 
 static void frame_record(const uint32_t *p, uint32_t op)
@@ -5149,6 +5157,9 @@ int gpu_render_interp(uint32_t *out, int *w, int *h)
     if (!frec)
         return 0;
     gpu_get_display(&d);
+#ifdef __3DS__
+    if (d.vram_y != last_y) shown_hold = since_flip;
+#endif
     since_flip = d.vram_y == last_y ? since_flip + 1 : 1;
     last_y = d.vram_y;
     b = d.vram_y >= 240;
@@ -5191,7 +5202,7 @@ int gpu_render_interp(uint32_t *out, int *w, int *h)
  * while the game goes on. 0: none (a menu, a camera cut, a slowdown...). */
 #ifdef __3DS__
 uint32_t g_interp_no[6];            /* why there was no in-between picture: a menu, no camera or another pace, a cut, the renderer;
-                                     * of the second: no camera, the game's picture took other than 2 frames */
+                                     * of the second: no camera, another pace */
 #define INTERP_NO(why) g_interp_no[why]++
 #else
 #define INTERP_NO(why) ((void)0)
@@ -5212,17 +5223,33 @@ int gpu_interp_prepare(void)
     b = d.vram_y >= 240;
     cur = &frec[!b];                    /* the next frame */
     prev = &frec[b];                    /* the frame on screen */
+#ifdef __3DS__
+    static FrameRec before;             /* (only the fields of shown) */
+    const int after = g_interp_after;
+    if (after) {                        /* the frame that just came, and the one before it */
+        cur = &frec[b];
+        before.gen = shown.gen; before.player = shown.player; before.cam = shown.cam;
+        before.px = shown.px; before.py = shown.py;
+        prev = &before;
+        shown.gen = cur->gen; shown.player = cur->player; shown.cam = cur->cam;
+        shown.px = cur->px; shown.py = cur->py;
+    }
+    const int src = after ? b : !b;
+    const int in_pace = after ? shown_hold >= 2 && cur->gen - prev->gen - 1 < 6 : cur->gen - prev->gen == 2;
+#else
+    const int src = !b, in_pace = cur->gen - prev->gen == 2;
+#endif
     if (ilog)
         fprintf(stderr, "interp: y %d gen %u/%u n %d/%d cam %u/%u t %.0f %.0f %.0f p %.1f %.1f\n", d.vram_y,
                 cur->gen, prev->gen, cur->n, prev->n, cur->cam.gen, prev->cam.gen, cur->cam.t[0], cur->cam.t[1],
                 cur->cam.t[2], cur->px, cur->py);
-    if (!d.enabled || d.is_24bit || disp_y[!b] < 0 || gpu_display_menu() || (buf_menu[!b] && buf_menu[!b] == buf_drawn[!b])) {
+    if (!d.enabled || d.is_24bit || disp_y[!b] < 0 || gpu_display_menu() || (buf_menu[src] && buf_menu[src] == buf_drawn[src])) {
         INTERP_NO(0);
         return 0;
     }
-    if (!cur->n || cur->full || !cur->cam.gen || !prev->cam.gen || cur->gen - prev->gen != 2) {
+    if (!cur->n || cur->full || !cur->cam.gen || !prev->cam.gen || !in_pace) {
         INTERP_NO(1);
-        if (cur->n && cur->cam.gen && prev->cam.gen && cur->gen - prev->gen != 2) INTERP_NO(5);
+        if (cur->n && cur->cam.gen && prev->cam.gen) INTERP_NO(5);
         else INTERP_NO(4);
         return 0;
     }
@@ -5271,8 +5298,9 @@ int gpu_interp_prepare(void)
             }
         }
     }
-    c3d_mid_set(!b, job->m, job->k, job->h, job->ofx, job->ofy, job->ws, sx, sy);
-    job_gen = cur->gen;
+    c3d_mid_set(src, job->m, job->k, job->h, job->ofx, job->ofy, job->ws, sx, sy);
+    if (after) c3d_mid_now();
+    else job_gen = cur->gen;
     return 0;
 #endif
     job->n = cur->n;

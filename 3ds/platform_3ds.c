@@ -22,6 +22,7 @@ static FILE *perf;
 extern uint32_t g_interp_no[6];                       /* gpu.c: in-between pictures not made, and why (in all) */
 extern volatile u64 c3d_vblank_tick;                  /* c3d_renderer.c */
 extern volatile u32 c3d_repeats;
+extern int g_interp_after;                            /* gpu.c */
 
 /* vpace (vpace=0: off): the game made 59.29 pictures a second and the screen shows 59.83, so every 1.85 s one stayed twice as
  * long, a small hitch even with nothing late.  The game keeps the screen's pace instead (0.9 % faster, the sound with it), and
@@ -153,6 +154,7 @@ bool platform_set_binding(const char *key, const char *val) {
     if (!strcmp(key, "steady")) { c3d_steady = atoi(val); return true; }
     if (!strcmp(key, "sndcore")) { int c = atoi(val); if (c >= 1 && c <= 3) opt_sndcore = c; return true; }     /* the sound's core (snd_thread.c) */
     if (!strcmp(key, "vpace")) { opt_vpace = atoi(val); return true; }
+    if (!strcmp(key, "latemid")) { g_interp_after = atoi(val); return true; }    /* gpu.c */
     if (!strcmp(key, "ownflush")) { opt_ownflush = atoi(val); return true; }
     if (!strcmp(key, "gputhread")) { opt_thread = atoi(val); return true; }
     return ui_script(key, val);
