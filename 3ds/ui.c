@@ -1684,7 +1684,10 @@ static void draw_head(int i, int x, int y) {
 static void page_map(void) {
     int who[PLACES + 1][COUNT(people)], n[PLACES + 1] = { 0 }, mine = place_of(s16_at(AREA)), turn = tick / 90;
     const u16 *m = art_map(s16_at(TIME + 2) & 3);
-    if (m) draw_image(0, H_HEAD, m, 320, 176, false);
+    if (m) {
+        draw_image(0, H_HEAD, m, 320, 176, false);
+        draw_image(0, H_HEAD + 176, m + 174 * 320, 320, H_PAGE - 176, false);       /* the last rows again, down to the tabs */
+    }
     for (int i = 0; i < COUNT(people); i++) {
         int p = place_of(s16_at(PERSON(people[i].id) + 20));
         if (p == AWAY) continue;
@@ -1712,7 +1715,7 @@ static void page_map(void) {
     }
     if (place_sel >= 0) {
         int p = place_sel, y = places[p].y > 88 ? H_HEAD + 2 : Y_TABS - 60;
-        draw_window(2, y, 316, 58);
+        draw_window(2, y, 316, y == Y_TABS - 60 ? 60 : 58);           /* (down to the tabs) */
         art_text(10, y + 5, 1, LEFT, INK, 200, places[p].name);
         if (!n[p]) art_text(10, y + 28, 1, LEFT, SOFT, 0, p == mine ? T(only_you) : T(nobody_here));
         for (int k = 0; k < n[p] && k < 8; k++) {
@@ -2364,7 +2367,7 @@ static void paint(void) {
     if (question) page_question(question);
     if (note[0]) {
         if (p == BAG && c.in_game) draw_window(2, Y_TEXT, 316, Y_TABS - Y_TEXT);     /* in place of the description */
-        else draw_window(8, Y_TABS - 30, 304, 28);
+        else draw_window(8, Y_TABS - 30, 304, 30);
         art_text(160, p == BAG && c.in_game ? (Y_TEXT + Y_TABS) / 2 - 6 : Y_TABS - 21, 1, CENTER, INK, 296, note);
     }
 }
