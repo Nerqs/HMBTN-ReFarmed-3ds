@@ -5190,7 +5190,8 @@ int gpu_render_interp(uint32_t *out, int *w, int *h)
  * with the camera halfway back to this frame's, for gpu_interp_work (the worker thread) to do
  * while the game goes on. 0: none (a menu, a camera cut, a slowdown...). */
 #ifdef __3DS__
-uint32_t g_interp_no[4];            /* why there was no in-between picture: a menu, no camera or another pace, a cut, the renderer */
+uint32_t g_interp_no[6];            /* why there was no in-between picture: a menu, no camera or another pace, a cut, the renderer;
+                                     * of the second: no camera, the game's picture took other than 2 frames */
 #define INTERP_NO(why) g_interp_no[why]++
 #else
 #define INTERP_NO(why) ((void)0)
@@ -5221,6 +5222,8 @@ int gpu_interp_prepare(void)
     }
     if (!cur->n || cur->full || !cur->cam.gen || !prev->cam.gen || cur->gen - prev->gen != 2) {
         INTERP_NO(1);
+        if (cur->n && cur->cam.gen && prev->cam.gen && cur->gen - prev->gen != 2) INTERP_NO(5);
+        else INTERP_NO(4);
         return 0;
     }
     for (k = 0; k < 9; k++)

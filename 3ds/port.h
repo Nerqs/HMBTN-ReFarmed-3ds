@@ -53,6 +53,8 @@ extern volatile bool snd_quiet;                     /* the game is paused */
 extern u32 snd_filled;                              /* sound made by the sound unit alone, while the game ran late */
 void snd_thread_hold(bool on);
 int audio_queued(void);
+bool platform_paced(void);                         /* the game keeps the screen's pace now (vpace) */
+float platform_pace(void);                         /* how much faster than its own 59.29 Hz that is */
 extern volatile u32 tick_snd;
 extern u32 snd_syncs;
 void snd_thread_start(void);

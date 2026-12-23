@@ -49,6 +49,7 @@ static float rate = 1.0f;
 static void follow_speed(int queued) {
     float want = queued >= START - 1 || opt_soundfill ? 1.0f : 0.8f + 0.2f * (float)queued / (START - 1);
     if (queued > BLOCKS - 6) want = 1.02f;
+    want *= platform_pace();                        /* (the game at the screen's pace makes that much more) */
     rate += (want - rate) * 0.08f;
     ndspChnSetRate(0, 44100.0f * rate);
 }

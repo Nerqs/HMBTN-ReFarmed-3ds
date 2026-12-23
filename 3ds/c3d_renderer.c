@@ -1607,7 +1607,7 @@ int  vkr_enter(int set) { (void)set; int o = g_cur_target; g_cur_target = 0; ret
 #define FINE_DEFAULT 1
 #endif
 int c3d_fine = FINE_DEFAULT;
-extern uint32_t g_interp_no[4];     /* gpu.c */
+extern uint32_t g_interp_no[6];     /* gpu.c */
 static int g_top_k = 1;             /* the top target's dots for one of the screen's, each way */
 #define BOTTOM_TRANSFER_FLAGS \
     (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565))
@@ -2449,9 +2449,13 @@ bool __wrap_gspPresentBuffer(unsigned scr, unsigned swap, const void *a, const v
     return true;
 }
 /* (the GSP event thread, at each VBlank of the top screen) */
+volatile u64 c3d_vblank_tick;            /* when the top screen's last VBlank was */
+volatile u32 c3d_repeats;                /* refreshes that showed the picture of the one before once more */
 static void t3_vblank(void *arg) {
+    c3d_vblank_tick = svcGetSystemTick();
     if (t3_target >= 0) {
         LightLock_Lock(&t3_lock);
+        if (gspIsPresentPending(GSP_SCREEN_TOP) || t3_scan == t3_last) c3d_repeats++;
         if (!gspIsPresentPending(GSP_SCREEN_TOP)) {
             t3_scan = t3_last;
             if (t3_held >= 0) { int i = t3_held; t3_held = -1; t3_show(i); }
@@ -2615,7 +2619,10 @@ static void rt_main(void *arg) {
         }
         /* If the emulated frame already crossed a display refresh, show it at once instead of
          * waiting for a second VBlank */
-        if (g_pres.sync_draw && C3D_FrameCounter(0) == g_present_vblank) C3D_FrameSync();
+        if (g_pres.sync_draw && (C3D_FrameCounter(0) == g_present_vblank ||
+            /* the game keeps the screen's pace: each picture is drawn from a VBlank on, whatever its frame took, and so
+             * they reach the screen evenly; one just late is not made to wait */
+            (platform_paced() && svcGetSystemTick() - c3d_vblank_tick > SYSCLOCK_ARM11 / 250))) C3D_FrameSync();
         g_present_vblank = C3D_FrameCounter(0);
         render_frame();
     }
