@@ -2642,7 +2642,12 @@ const u16 *c3d_bottom_pixels(void) {
  * of ours; off as ownflush is (platform_3ds.c): up to 8.16 nothing of ours ran there. */
 int c3d_present_core = 0;
 static Thread g_rt;
-static LightEvent g_rt_work, g_rt_idle;
+static LightEvent g_rt_work, g_rt_idle;     /* they only shorten the waits: what counts is the two below, looked at again every ms */
+static volatile bool g_rt_job, g_rt_free;   /* (a wake-up is lost now and then on the console: the game then waited for ever) */
+static void rt_wait_free(void) {
+    while (!g_rt_free && !port_closing) LightEvent_WaitTimeout(&g_rt_idle, 1000000);
+    __dmb();
+}
 static volatile bool g_rt_quit;
 static bool g_rt_tried;
 static void rt_main(void *arg) {
@@ -2651,8 +2656,13 @@ static void rt_main(void *arg) {
         /* waits for the GPU to finish the frame before: from here the caches may change */
         C3D_FrameBegin(0);
         hw_gpu_ms = C3D_GetDrawingTime();
+        __dmb();
+        g_rt_free = true;
+        __dmb();
         LightEvent_Signal(&g_rt_idle);
-        LightEvent_Wait(&g_rt_work);
+        while (!g_rt_job && !g_rt_quit && !port_closing) LightEvent_WaitTimeout(&g_rt_work, 1000000);
+        __dmb();
+        g_rt_job = false;
         if (g_rt_quit || port_closing) {
             if (!port_closing) C3D_FrameEnd(0);   /* (closing: the chip may be the HOME menu's) */
             break;
@@ -2719,7 +2729,7 @@ static void rt_start(void) {
     s32 prio = g_main_prio;   /* (the first frame may be shown from the GPU worker) */
     LightEvent_Init(&g_rt_work, RESET_ONESHOT);
     LightEvent_Init(&g_rt_idle, RESET_ONESHOT);
-    g_rt_quit = false;
+    g_rt_quit = g_rt_job = g_rt_free = false;
     g_rt = threadCreate(rt_main, NULL, 64 * 1024, prio > 0x18 ? prio - 1 : prio, c3d_present_core, false);
     g_rt_on = g_rt != NULL;
     if (g_rt_on) LOGI("c3d: frames shown by a thread on core %d", c3d_present_core);
@@ -2729,8 +2739,7 @@ static void rt_start(void) {
 /* waits until the presentation thread is idle (and the GPU done); it stays so */
 static void rt_sync(void) {
     if (!g_rt_on || port_closing) return;
-    LightEvent_Wait(&g_rt_idle);
-    LightEvent_Signal(&g_rt_idle);
+    rt_wait_free();
 }
 
 void c3d_wake_for_close(void) {
@@ -2741,7 +2750,7 @@ void c3d_wake_for_close(void) {
 
 static void rt_stop(void) {
     if (!g_rt_on) return;
-    if (!port_closing) LightEvent_Wait(&g_rt_idle);
+    if (!port_closing) rt_wait_free();
     g_rt_quit = true;
     LightEvent_Signal(&g_rt_work);
     threadJoin(g_rt, U64_MAX);
@@ -2762,11 +2771,15 @@ void c3d_present_frame(int wide, int sync_draw, bool again) {
 
     u64 t0 = svcGetSystemTick();
     if (g_rt_on) {
-        LightEvent_Wait(&g_rt_idle);
+        rt_wait_free();
         if (port_closing) return;
         u64 t1 = svcGetSystemTick();
         prepare_frame(wide, sync_draw, again);
         hw_wait += (u32)(t1 - t0);
+        g_rt_free = false;
+        __dmb();
+        g_rt_job = true;
+        __dmb();
         LightEvent_Signal(&g_rt_work);
         return;
     }

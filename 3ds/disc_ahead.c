@@ -14,6 +14,8 @@ static Thread reader;
 static LightEvent go, done;
 static volatile bool quit;
 static bool busy;
+static u32 asks;                            /* the pieces asked for */
+static volatile u32 answers;                /* ... and read: the reader's; equal, there is nothing to wait for */
 static volatile bool asked;                 /* the next piece is wanted */
 
 /* What will be needed soon and all at once (noon_3ds.c), read a little at a time while the disc is quiet. */
@@ -61,10 +63,12 @@ bool disc_ahead_keep(int which, uint32_t lba, uint32_t n) {
     return false;
 }
 
+static bool answered(void) { bool yes = answers == asks; __dmb(); return yes; }
 static void ask(u32 lba) {
     piece[!now].lba = lba;
     piece[!now].n = 0;
     busy = true;
+    asks++;
     __dmb();
     asked = true;
     LightEvent_Signal(&go);
@@ -72,7 +76,7 @@ static void ask(u32 lba) {
 
 /* a stream read from memory goes on after it, on the disc */
 static void goes_on(u32 end) {
-    if (busy && LightEvent_TryWait(&done)) busy = false;    /* (what the stream before had asked) */
+    if (busy && answered()) busy = false;    /* (what the stream before had asked) */
     if (!busy && !has(&piece[!now], end) && !has(&piece[now], end)) ask(end);
 }
 
@@ -118,7 +122,7 @@ static void reader_main(void *arg) {
     (void)arg;
     u64 last = 0;
     for (;;) {
-        if (keeping) LightEvent_WaitTimeout(&go, 20000000); else LightEvent_Wait(&go);
+        if (keeping) LightEvent_WaitTimeout(&go, 20000000); else LightEvent_WaitTimeout(&go, 50000000);
         if (quit) return;
         if (asked) {
             asked = false;
@@ -126,6 +130,8 @@ static void reader_main(void *arg) {
             Piece *p = &piece[!now];
             fill(p, p->lba, own, own_patch);
             last = svcGetSystemTick();
+            __dmb();
+            answers++;
             __dmb();
             LightEvent_Signal(&done);
         } else if (keeping && svcGetSystemTick() - last > QUIET) keep_more();
@@ -153,12 +159,18 @@ void disc_ahead_stop(void) {
 
 u32 disc_sectors_read;                      /* (for the log, as disc_kept_read) */
 u32 disc_missed, disc_missed_lba;           /* the pieces the SD card had to be asked for in time, the last one */
-static void settle(void) { if (busy) { LightEvent_Wait(&done); busy = false; } }
+/* (the event only shortens the wait: a wake-up is lost now and then on the console, and the game stood still for ever) */
+static void settle(void) {
+    while (busy) {
+        if (answered()) busy = false;
+        else LightEvent_WaitTimeout(&done, 2000000);
+    }
+}
 
 /* is it in memory? If not it is asked for: a stream's sector may come a little later (cdrom.c) */
 bool disc_ahead_ready(u32 lba) {
     if (!reader || quit || in_kept(lba) || in_heads(lba) || has(&piece[now], lba)) return true;
-    if (busy && LightEvent_TryWait(&done)) busy = false;
+    if (busy && answered()) busy = false;
     if (busy) return false;
     if (has(&piece[!now], lba)) return true;
     disc_missed++;

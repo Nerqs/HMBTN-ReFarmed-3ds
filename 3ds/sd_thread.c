@@ -124,7 +124,7 @@ static void write_state_file(void) {
 static void keeper_main(void *arg) {
     (void)arg;
     while (!finishing) {
-        LightEvent_Wait(&made);
+        LightEvent_WaitTimeout(&made, 500000000);          /* (a lost wake-up: found by itself) */
         write_state_file();
     }
 }

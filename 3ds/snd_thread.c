@@ -32,6 +32,7 @@ enum { T_WRITE = 1, T_DMA, T_RUN, T_STOP, T_MARK };
 static u32 ring[RING];
 static volatile u32 w_pos, r_pos;            /* free running */
 static LightEvent wake, progress;
+#define WAIT_MOST 1000000                    /* 1 ms, then it looks again: on the console a wake-up is lost now and then, and the game waited for ever */
 static Thread worker;
 static u16 regs[0x200];                      /* last value written */
 
@@ -130,7 +131,7 @@ static void worker_main(void *arg) {
 
 /* ------------------------------------------------------------------ the game's side */
 static void reserve(u32 n) {
-    while (RING - (w_pos - r_pos) < n) LightEvent_Wait(&progress);
+    while (RING - (w_pos - r_pos) < n) LightEvent_WaitTimeout(&progress, WAIT_MOST);
 }
 static void publish(u32 pos) {
     __dmb();
@@ -146,7 +147,7 @@ static void put(u32 c) {
 void snd_thread_sync(void) {
     if (!worker || r_pos == w_pos) return;
     snd_syncs++;
-    while (r_pos != w_pos) LightEvent_Wait(&progress);
+    while (r_pos != w_pos) LightEvent_WaitTimeout(&progress, WAIT_MOST);
     __dmb();
 }
 
@@ -170,7 +171,7 @@ uint16_t __wrap_spu_read16(uint32_t off) {
     if (worker && opt_sndthread != 2 && off < 0x180 && (off & 0xF) == 0xC && mark >= 2) {   /* (2: testing, exact) */
         u32 m = mark - 1, i = off >> 4;
         if (key_on[i] > m) return 0x7FFF;    /* started since: not free */
-        while ((s32)(mark_done - m) < 0) LightEvent_Wait(&progress);
+        while ((s32)(mark_done - m) < 0) LightEvent_WaitTimeout(&progress, WAIT_MOST);
         __dmb();
         return env[m & 3][i];
     }
