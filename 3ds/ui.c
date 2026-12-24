@@ -1249,6 +1249,40 @@ static void button_names(void) {
 }
 
 #define SHOWN_TEXT 0x8006E110u           /* runtime/friends.c */
+/* the PS1's signs in the game's letters (6D circle, 6E cross, 6F triangle, 70 square) are this console's buttons */
+static bool is_sign(u32 c) { return c >= 0x6D && c <= 0x70; }
+static u16 button_letter(u32 sign) {
+    return (u16)(sign == 0x6D ? (g_cfg.abswap ? 'B' : 'A') - 'A' : sign == 0x6E ? (g_cfg.abswap ? 'A' : 'B') - 'A' : sign == 0x6F ? 'X' - 'A' : 'Y' - 'A');
+}
+/* the ones of the page on how to play, in the program itself (not the font's own list of signs, before them); a state loaded
+ * may bring them back, and A and B may be swapped as the game runs */
+static void help_page_signs(void) {
+    static struct { u32 at; u8 sign; } found[16];
+    static int n = -1;
+    if (n < 0) {
+        n = 0;
+        for (u32 a = 0x80053A00u; a < 0x80054000u && n < COUNT(found); a += 2) {
+            u32 c = MEM_R16(a), before = MEM_R16(a - 2), after = MEM_R16(a + 2);
+            if (is_sign(c) && !is_sign(before) && !is_sign(after)) { found[n].at = a; found[n++].sign = (u8)c; }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        const u16 want = button_letter(found[i].sign), c = MEM_R16(found[i].at);
+        if (c != want && (is_sign(c) || c == button_letter(0x6D) || c == button_letter(0x6E))) MEM_W16(found[i].at, want);
+    }
+}
+static u32 game_letter(char c) { return c >= 'A' && c <= 'Z' ? (u32)(c - 'A') : c >= 'a' && c <= 'z' ? (u32)(c - 'a') + 0x20 : 0x0FFD; }
+/* words of the text shown, in place: the new ones are not longer */
+static void reword(const char *from, const char *to) {
+    const u32 n = (u32)strlen(from), m = (u32)strlen(to);
+    for (u32 i = 0; i + n < 0x800 && MEM_R16(SHOWN_TEXT + i * 2) != 0xFFFF; i++) {
+        u32 k = 0;
+        while (k < n && MEM_R16(SHOWN_TEXT + (i + k) * 2) == game_letter(from[k])) k++;
+        if (k < n) continue;
+        for (k = 0; k < n; k++) MEM_W16(SHOWN_TEXT + (i + k) * 2, (u16)(k < m ? game_letter(to[k]) : 0x0FFD));
+        return;
+    }
+}
 /* a text was loaded: two signs side by side stand for a name that is not told, not for a button */
 void __real_birthday_text_loaded(void);
 void __wrap_birthday_text_loaded(void) {
@@ -1257,13 +1291,17 @@ void __wrap_birthday_text_loaded(void) {
         u32 c = MEM_R16(SHOWN_TEXT + i * 2);
         if (c == 0xFFFF) break;
         if (c >= 0x6D && c <= 0x70 && MEM_R16(SHOWN_TEXT + i * 2 + 2) == c) { MEM_W16(SHOWN_TEXT + i * 2, 0x62); MEM_W16(SHOWN_TEXT + i * 2 + 2, 0x62); i++; }
+        else if (is_sign(c)) MEM_W16(SHOWN_TEXT + i * 2, button_letter(c));
     }
+    /* the horse race's tickets: START takes what was chosen and pays, it cancels nothing (80103964) */
+    if (GAME_PT) reword("Parar de comprar", "Pagar e sair"); else reword("Quit buying tickets", "Pay and leave");
 }
 
 void ui_frame(int frame, bool held, int x, int y) {
     clock_now = frame;
     static bool named;
     if (!named) { named = true; button_names(); }
+    if (frame % 16 == 0) help_page_signs();
     if (dump_at && frame % dump_at == 0) dump();
     if (n_script | n_shots | n_pokes) run_script(frame, &held, &x, &y);
     look_for_demo();
