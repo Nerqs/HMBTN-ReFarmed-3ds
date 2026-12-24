@@ -54,6 +54,7 @@ typedef struct {
 static Patch comfort[] = {
     P(better3d, better3d, 1, 0, 0),
     P(interp, interp, 1, 0, 0),
+    P(sharp, sharp, 1, 0, 0),
     P(edgefill, edgefill, 1, 0, 0),
     P(abswap, abswap, 1, 0, 0),
     P(textspeed, textspeed, 2, 0, 0),

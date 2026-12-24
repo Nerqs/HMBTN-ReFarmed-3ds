@@ -343,6 +343,7 @@ static void set_option(const char *key, const char *val) {
     else if (!strcmp(key, "nowilddog")) g_cfg.nowilddog = atoi(val);
     else if (!strcmp(key, "eggmarks")) g_cfg.eggmarks = atoi(val);
     else if (!strcmp(key, "better3d")) g_cfg.better3d = atoi(val);
+    else if (!strcmp(key, "sharp")) g_cfg.sharp = atoi(val);
     else if (!strcmp(key, "abswap")) g_cfg.abswap = atoi(val);
     else if (!strcmp(key, "giftback")) g_cfg.giftback = atoi(val);
     else if (!strcmp(key, "easyfish")) g_cfg.easyfish = atoi(val);

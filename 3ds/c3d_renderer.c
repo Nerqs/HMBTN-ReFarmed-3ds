@@ -1634,6 +1634,7 @@ int  vkr_enter(int set) { (void)set; int o = g_cur_target; g_cur_target = 0; ret
 int c3d_fine = FINE_DEFAULT;
 extern uint32_t g_interp_no[6];     /* gpu.c */
 static int g_top_k = 1;             /* the top target's dots for one of the screen's, each way */
+static int g_top_most = 1;          /* what it was made for: it can be used smaller (top_size) */
 #define BOTTOM_TRANSFER_FLAGS \
     (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565))
 
@@ -1656,6 +1657,7 @@ bool c3d_gpu_init(void) {
     }
     if (!g_top_target) g_top_target = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     if (!g_top_target) return false;
+    g_top_most = g_top_k;
     C3D_RenderTargetSetOutput(g_top_target, GFX_TOP, GFX_LEFT, g_top_k == 2 ? FINE_TRANSFER_FLAGS : DISPLAY_TRANSFER_FLAGS);
     g_bot_target = C3D_RenderTargetCreate(240, 320, GPU_RB_RGBA8, -1);
     if (g_bot_target) C3D_RenderTargetSetOutput(g_bot_target, GFX_BOTTOM, GFX_LEFT, BOTTOM_TRANSFER_FLAGS);
@@ -2540,12 +2542,25 @@ static void t3_pick(void) {
     LightLock_Unlock(&t3_lock);
 }
 
+/* sharp (the options): each dot drawn once, as without fine.  The same target, a quarter of it used: nothing is made or
+ * freed while the game runs.  The frame has begun: the chip is done with the one before, its copy to the screen included. */
+static void top_size(void) {
+    const int k = g_cfg.sharp ? 1 : g_top_most;
+    if (k == g_top_k) return;
+    g_top_k = k;
+    g_top_target->frameBuf.width = (u16)(240 * k);
+    g_top_target->frameBuf.height = (u16)(400 * k);
+    g_top_target->transferFlags = k == 2 ? FINE_TRANSFER_FLAGS : DISPLAY_TRANSFER_FLAGS;
+    LOGI("c3d: top screen drawn %dx%d", 400 * k, 240 * k);
+}
+
 /* draws the prepared frame; the frame has begun (C3D_FrameBegin) */
 static void render_frame(void) {
     const PresFrame *f = &g_pres;
     const int vp_w = f->wide ? 400 : 320, vp_x = (400 - vp_w) / 2;
     u32 t = (u32)svcGetSystemTick();
     t3_start();
+    top_size();
     g_ov_n = 0;
     if (f->top_draw) GSPGPU_FlushDataCache(g_pres_top.verts, g_pres_top.nverts * sizeof(PsxVertex));
 

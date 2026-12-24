@@ -365,6 +365,7 @@ typedef struct {
     int  state_test_at, state_test_frames;   /* testing: --savestate-test N:K (savestate.c) */
     int  load_state;                         /* testing: --loadstate N, slot N loaded at the first frame (savestate.c) */
     int  fairrace;              /* the horse race: horses closer to each other, each with its form of the day (fixes.c) */
+    int  sharp;                 /* 3DS: the top screen's dots as drawn, not each the average of four (3ds/c3d_renderer.c) */
 } Config;
 enum { SCALING_SHARP_BILINEAR, SCALING_SHARP, SCALING_SMOOTH };   /* Config.scaling; 0 = default */
 extern Config g_cfg;
