@@ -44,7 +44,12 @@ FILE *sd_open_log(const char *path, long room) {
 /* The file that takes path's place is written in tmp: the one before (old) is used for it, with its room */
 FILE *sd_open_next(const char *path, const char *tmp, const char *old) {
     struct stat a;
-    if (stat(tmp, &a) && !stat(path, &a) && !stat(old, &a)) rename(old, tmp);
+    if (stat(tmp, &a)) {
+        char spare[1220];
+        snprintf(spare, sizeof spare, "%s.spare", path);
+        if (!stat(path, &a) && !stat(old, &a)) rename(old, tmp);
+        else if (!stat(spare, &a)) rename(spare, tmp);
+    }
     return sd_open_over(tmp);
 }
 /* ... and then: path is old from now on, tmp is path */
@@ -60,12 +65,7 @@ bool sd_swap(const char *path, const char *tmp, const char *old) {
     return false;
 }
 /* the room for the next state of each slot and the next memory card, once, before it is needed */
-static bool make_room(const char *path, long size) {      /* false: the card takes too long over it */
-    char tmp[300], old[300];
-    struct stat a;
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    snprintf(old, sizeof old, "%s.old", path);
-    if (!stat(tmp, &a) || !stat(old, &a)) return true;
+static bool room_file(const char *tmp, long size) {       /* false: the card takes too long over it */
     const u32 t = (u32)osGetTime();
     FILE *f = fopen(tmp, "wb");
     if (!f) return true;
@@ -77,9 +77,21 @@ static bool make_room(const char *path, long size) {      /* false: the card tak
     LOGI("SD card: room for %s in %lu ms", tmp, (unsigned long)took);
     return took < 3000;
 }
+/* path's next one, and the one after that while there is no path yet (there is no old one to take the room of) */
+static bool make_room(const char *path, long size) {
+    char tmp[300], old[300], spare[300];
+    struct stat a;
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    snprintf(old, sizeof old, "%s.old", path);
+    snprintf(spare, sizeof spare, "%s.spare", path);
+    const bool has = !stat(path, &a), has_old = !stat(old, &a);
+    if (stat(tmp, &a) && !has_old && !room_file(tmp, size)) return false;
+    return has || has_old || !stat(spare, &a) || room_file(spare, size);
+}
 static void prepare(void) {
     u32 t = (u32)osGetTime();
     if (!make_room(DATA_DIR "saves/card1.mcd", 0x20000)) return;
+    if (!make_room(DATA_DIR "saves/gostos.dat", 65536)) return;
     mkdir(DATA_DIR "states", 0777);
     for (int i = 1; i <= 4; i++) {
         char p[200];

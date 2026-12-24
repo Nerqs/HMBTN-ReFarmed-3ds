@@ -3,6 +3,7 @@
 #include "text_pt.h"
 #ifdef __3DS__
 #include <errno.h>
+#include <sys/stat.h>
 void sd_card_begins(void);              /* 3ds/sd_thread.c */
 void sd_card_ends(void);
 FILE *sd_open_next(const char *path, const char *tmp, const char *old);
@@ -76,7 +77,10 @@ bool memcard_load(int slot, const char *path) {
         snprintf(p, sizeof p, "%s%s", path, names[i]);
         for (int k = 1; k < 10; k++) {
             snprintf(bad, sizeof bad, "%s.bad%d", p, k);
-            if (rename(p, bad) == 0 || errno == ENOENT) break;
+            struct stat a;
+            if (stat(bad, &a) == 0) continue;
+            rename(p, bad);
+            break;
         }
     }
     memset(card[slot], 0, sizeof card[slot]);
