@@ -26,9 +26,12 @@ u32 disc_kept_read;
 #define QUIET (SYSCLOCK_ARM11 / 66)         /* 15 ms after a piece for the game: a place being loaded asks sooner, a stream (53 ms) later */
 
 static void fill(Piece *p, u32 lba, FILE *f, FILE *patch) {
+    const int who = f == own ? SDW_AHEAD : SDW_GAME;
+    sd_begin(who);
     p->lba = lba;
     p->n = fseek(f, (long)lba * SECTOR, SEEK_SET) ? 0 : (u32)(fread(p->data, 1, sizeof p->data, f) / SECTOR);
     if (p->n) patch_sectors(patch, lba, p->n, p->data);
+    sd_end(who);
 }
 static inline bool has(const Piece *p, u32 lba) { return lba >= p->lba && lba < p->lba + p->n; }
 

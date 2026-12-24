@@ -196,22 +196,45 @@ static void game_clock(FILE *f) {                   /* does the game's own time 
     for (int i = 0; i < EV_COUNT; i++) fprintf(f, " %lld", (long long)sched_when(i));
     fprintf(f, "\n");
 }
+/* one line in the log for each time the game stood still: when, for how long, and who waited for the SD card.  What was so is
+ * taken down before any file is touched: that would wait for the card too */
+static int stall_text(char *t, size_t size, u32 frame) {
+    static const char *const who[SDW_COUNT] = { "disc (game)", "disc (ahead)", "log", "save state", "memory card" };
+    const u32 now_ms = (u32)osGetTime();
+    int n = snprintf(t, size, PORT_VERSION " frame %lu, %s, drawing %s, game at %08lX; waiting for the SD card:", (unsigned long)frame, main_stage, gpu_stage, (unsigned long)g_cpu.cur_func);
+    for (int i = 0; i < SDW_COUNT && n < (int)size - 40; i++) {
+        const u32 since = sd_since[i];
+        if (since) n += snprintf(t + n, size - (size_t)n, " %s %lu ms;", who[i], (unsigned long)(now_ms - since));
+    }
+    return n < (int)size ? n : (int)size - 1;
+}
 static void watchdog(void *arg) {
     (void)arg;
     u32 last = 0;
     int still = 0;
     bool told = false;
+    static char text[400];
+    int stalls = 0, reports = 0;
+    u32 began = 0;                                  /* (text holds a stall not over yet) */
     while (watching) {
         svcSleepThread(250000000);
         u32 n = (u32)frame_count();
         still = n == last && n > 60 && !paused && aptIsActive() ? still + 1 : 0;
         last = n;
-        if (still < 20 || told) continue;
+        if (still == 8 && !began && stalls < 40) { began = (u32)osGetTime() - 2000; stall_text(text, sizeof text, n); }
+        if (!still && began) {                      /* it goes on */
+            stalls++;
+            LOGW("stood still %lu ms: %s", (unsigned long)((u32)osGetTime() - began), text);
+            began = 0;
+            told = false;
+        }
+        if (still < 20 || told || reports >= 5) continue;
         told = true;
-        FILE *f = fopen(DATA_DIR "freeze.log", "w");
+        FILE *f = fopen(DATA_DIR "freeze.log", reports++ ? "a" : "w");       /* (every long one, the first with the memory) */
         if (!f) continue;
         fprintf(f, "version " PORT_VERSION ", no new frame after %lu; game at %08lX, ra %08lX, sp %08lX, area %d\n", (unsigned long)n, (unsigned long)g_cpu.cur_func,
                 (unsigned long)g_cpu.r[31], (unsigned long)g_cpu.r[29], *(uint16_t *)(g_ram + 0x71AFE));
+        if (began) fprintf(f, "%s\n", text);
         fprintf(f, "better3d %d interp %d abswap %d, main thread: %s\n", g_cfg.better3d, g_cfg.interp, g_cfg.abswap, main_stage);
         for (int i = 0; i < 3; i++) { fprintf(f, "%08lX %08lX  ", (unsigned long)g_cpu.cur_func, (unsigned long)g_cpu.r[31]); game_clock(f); svcSleepThread(50000000); }
         fflush(f);
@@ -220,6 +243,7 @@ static void watchdog(void *arg) {
         gpu_thread_report(f);
         fclose(f);
         sd_flush();
+        if (reports > 1) continue;
         FILE *d = fopen(DATA_DIR "freeze_stack.bin", "wb");
         if (d) { fwrite((void *)(main_sp - 0x20000), 1, 0x21000, d); fclose(d); }
         d = fopen(DATA_DIR "freeze_ram.bin", "wb");

@@ -74,6 +74,12 @@ void snd_thread_frame(void);
 
 /* sd_thread.c: the log, perf.csv and the save states' files, written by threads of their own */
 enum { SD_LOG, SD_PERF };
+/* which part waits for the SD card, and since when (osGetTime, ms; 0: none): the watchdog tells it when all stands still */
+enum { SDW_GAME, SDW_AHEAD, SDW_LOG, SDW_STATE, SDW_CARD, SDW_COUNT };
+extern volatile u32 sd_since[SDW_COUNT];
+extern volatile u32 sd_longest[SDW_COUNT];
+void sd_begin(int who);
+void sd_end(int who);
 void sd_start(void);
 void sd_stop(void);
 void sd_line(int to, const char *text, int n);     /* never waits; from any thread */
