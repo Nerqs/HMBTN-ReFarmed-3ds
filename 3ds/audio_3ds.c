@@ -149,6 +149,7 @@ static void tell(const char *when) {
     u64 now = svcGetSystemTick();
     u32 frames = ndspGetFrameCount(), dropped = ndspGetDroppedFrames();
     double sec = (double)(now - told_at) / SYSCLOCK_ARM11;
+    if (frames < told_frames) told_frames = 0;      /* (back from HOME or sleep it counts from 0) */
     if (told_at && sec > 0.05)
         LOGI("sound chip, %s: %.1f frames a second, %lu dropped (%lu in all), %d samples queued, rate %.3f, gaps %lu, bad flushes %lu (%08lX)", when,
              (double)(frames - told_frames) / sec, (unsigned long)(dropped - told_dropped), (unsigned long)dropped, audio_queued(), (double)rate,
