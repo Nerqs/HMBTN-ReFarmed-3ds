@@ -128,7 +128,10 @@ void memcard_flush(void) {
         sd_card_begins();
         FILE *f = sd_open_next(card_path[s], tmp, old);
         if (!f) { sd_card_ends(); LOGE("cannot write memory card %s", tmp); continue; }
-        bool whole = fwrite(card[s], 1, 0x20000, f) == 0x20000;
+        /* its first frame last: a file cut short here has no "MC" and is not taken for a card */
+        static const uint8_t none[128];
+        bool whole = fwrite(none, 1, 128, f) == 128 && fflush(f) == 0 && fwrite(card[s] + 128, 1, 0x20000 - 128, f) == 0x20000 - 128 &&
+                     fflush(f) == 0 && fseek(f, 0, SEEK_SET) == 0 && fwrite(card[s], 1, 128, f) == 128;
         whole = fclose(f) == 0 && whole;
         if (whole) whole = sd_swap(card_path[s], tmp, old);
         sd_card_ends();

@@ -60,30 +60,32 @@ bool sd_swap(const char *path, const char *tmp, const char *old) {
     return false;
 }
 /* the room for the next state of each slot and the next memory card, once, before it is needed */
-static void make_room(const char *path, long size) {
+static bool make_room(const char *path, long size) {      /* false: the card takes too long over it */
     char tmp[300], old[300];
     struct stat a;
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     snprintf(old, sizeof old, "%s.old", path);
-    if (!stat(tmp, &a) || !stat(old, &a)) return;
+    if (!stat(tmp, &a) || !stat(old, &a)) return true;
+    const u32 t = (u32)osGetTime();
     FILE *f = fopen(tmp, "wb");
-    if (!f) return;
+    if (!f) return true;
     if (ftruncate(fileno(f), size)) LOGW("SD card: no room for %s", tmp);
+    static const u8 none[512];
+    fwrite(none, 1, sizeof none, f);                  /* (what lay there before is not taken for a card or a state) */
     fclose(f);
+    const u32 took = (u32)osGetTime() - t;
+    LOGI("SD card: room for %s in %lu ms", tmp, (unsigned long)took);
+    return took < 3000;
 }
 static void prepare(void) {
     u32 t = (u32)osGetTime();
-    FILE *f = fopen(DATA_DIR "probe.tmp", "wb");      /* how long does the card take to find room? */
-    if (f) { ftruncate(fileno(f), 65536); fclose(f); remove(DATA_DIR "probe.tmp"); }
-    LOGI("SD card: room for a new file found in %lu ms", (unsigned long)((u32)osGetTime() - t));
-    t = (u32)osGetTime();
+    if (!make_room(DATA_DIR "saves/card1.mcd", 0x20000)) return;
     mkdir(DATA_DIR "states", 0777);
     for (int i = 1; i <= 4; i++) {
         char p[200];
         snprintf(p, sizeof p, DATA_DIR "states/slot%d.state", i);
-        make_room(p, 4 << 20);
+        if (!make_room(p, 4 << 20)) return;         /* (the rest at another start, or when it is needed) */
     }
-    make_room(DATA_DIR "saves/card1.mcd", 0x20000);
     LOGI("SD card: files ready in %lu ms", (unsigned long)((u32)osGetTime() - t));
 }
 
