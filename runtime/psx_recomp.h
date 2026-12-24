@@ -394,6 +394,7 @@ void build_card_save(void);
 void build_card_load(void);      /* fixes.c: the greenhouse stands through the storms */
 uint32_t bulk_feed_most(CPU *c, uint32_t most);   /* ... and fodder / chicken feed up to 999 */
 uint32_t egg_reach(uint32_t half, uint32_t item);       /* eggs picked up from wider (eggreach) */
+void race_form(CPU *c);                                 /* closer horse races (fairrace) */
 void fish_window(CPU *c);                               /* easier fishing (easyfish) */
 uint32_t fish_wait(uint32_t wait);
 void fish_bite(CPU *c);

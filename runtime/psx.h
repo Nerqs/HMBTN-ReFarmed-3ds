@@ -364,6 +364,7 @@ typedef struct {
     int  fuzz_start;             /* testing: frame at which random input starts */
     int  state_test_at, state_test_frames;   /* testing: --savestate-test N:K (savestate.c) */
     int  load_state;                         /* testing: --loadstate N, slot N loaded at the first frame (savestate.c) */
+    int  fairrace;              /* the horse race: horses closer to each other, each with its form of the day (fixes.c) */
 } Config;
 enum { SCALING_SHARP_BILINEAR, SCALING_SHARP, SCALING_SMOOTH };   /* Config.scaling; 0 = default */
 extern Config g_cfg;

@@ -908,6 +908,9 @@ MODULE_SITE_HOOKS['GF_FARM'].update({0x800FAE2C: 'pile_window_input(c);', 0x800F
 MODULE_SITE_HOOKS['GF_MG1'] = {0x800BA8A4: 'R[16] = race_tile_left(R[16], 64);', 0x800BA964: 'R[16] = race_tile_left(R[16], 76);',
                                0x800BA9D4: 'R[2] = race_line_seen(R[18], R[2]);',
                                0x800BAA70: 'R[2] = race_line_seen(R[18] - 2048u, R[2]);'}
+# Closer horse races (fairrace, runtime/fixes.c): 800BA704 has just copied the six horses to the race's
+# records (its loop ends at 800BA7C8); the player's own horse goes over lane 3 after this
+MODULE_SITE_HOOKS['GF_MG1'].update({0x800BA7CC: 'race_form(c);'})
 MODULE_SITE_HOOKS['GF_MG4'] = {0x800BAC6C: 'R[8] = race_tile_left(R[8], 64);', 0x800BAD54: 'R[8] = race_tile_left(R[8], 76);',
                                0x800BADF0: 'R[2] = race_line_seen(R[3], R[2]);', 0x800BAE0C: 'R[2] = race_line_seen(R[3], R[2]);',
                                0x800BAF2C: 'R[2] = race_line_seen(R[6] - R[7], R[2]);',

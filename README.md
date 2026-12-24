@@ -117,6 +117,7 @@ save ask first and keep a copy of your memory card. Most of them come from
 | Choose what's built | You pick the order with the carpenter |
 | Hire the Sprites | Paid, for a week or 30 days |
 | Clothes shop | Anna sells overalls in 10 colours |
+| Closer horse races | The horses of the Spring 18 race are more alike and have good and bad days, so the favorite wins less often. Odds and prizes stay. Off by default |
 | Easier fishing | A sound at the bite, more time to reel in, shorter waits and less junk. Off by default |
 | Whole mine floor | Edges and around the ladder give ore too. Off by default |
 

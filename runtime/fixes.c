@@ -1746,3 +1746,22 @@ void mine_dig_spot(CPU *c) {
 uint32_t mine_ladder_roll(uint32_t below) {          /* the way-down roll's answer (8011353C, v0) */
     return mine_moved ? 0 : below;
 }
+
+/* Closer horse races (fairrace). The line-up of the three races (8002206C, as Rose Square loads on
+ * Spring 18) gives each horse a speed and a sprint of 0 to 254, drawn from ranges that depend on its
+ * lane (80055944): lane 6 gets 150 to 254, lane 2 never over 98. Nothing else changes from one race
+ * to the next with the same six, so the best of them wins almost nine times in ten.
+ * 800BA704 (GF_MG1) copies the horses to the race's own records (800BD848, 80 bytes a lane: +52 the
+ * speed, +54 the sprint). With the mod each copy goes half the way to the middle and gets its form of
+ * the day, up to FORM more or less. The line-up is left alone, and so are the odds, made from it.
+ * The hook is before the player's horse is put in lane 3, so that one always runs as it was trained. */
+#define RACE_HORSES 0x800BD848u
+enum { FORM = 45 };
+void race_form(CPU *c) {
+    if (!g_cfg.fairrace) return;
+    for (uint32_t h = RACE_HORSES; h < RACE_HORSES + 6 * 80; h += 80)
+        for (uint32_t at = h + 52; at <= h + 54; at += 2) {
+            int form = (int)between_call(c, 0x80012A34u, 2 * FORM + 1, 0) - FORM;       /* rand: 0 .. 2 * FORM */
+            MEM_W16(at, (uint16_t)(((int16_t)MEM_R16(at) + 127) / 2 + form));           /* 18 .. 235 */
+        }
+}

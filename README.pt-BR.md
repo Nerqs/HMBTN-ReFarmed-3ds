@@ -118,6 +118,7 @@ save avisam antes e guardam uma cópia do cartão de memória. A maioria vem do
 | Escolher a construção | Você decide a ordem com o carpinteiro |
 | Contratar duendes | Pagos, por uma semana ou 30 dias |
 | Loja de roupas | A Anna vende macacões de 10 cores |
+| Cavalos mais parecidos | Na corrida de 18 da primavera os cavalos ficam mais próximos e têm dias bons e ruins, e o favorito vence menos. As chances e os prêmios não mudam. Vem desligada |
 | Pesca mais fácil | Som ao fisgar, mais tempo para puxar, menos espera e menos lixo. Vem desligada |
 | Mina inteira | Beiradas e perto da escada também dão minério. Vem desligada |
 
