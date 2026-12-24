@@ -184,6 +184,10 @@ static uint16_t read_buttons(int frame) {
 static void on_apt(APT_HookType hook, void *arg) {
     (void)arg;
     if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP) gpu_thread_sync();   /* leave the screen alone */
+    if (hook == APTHOOK_ONSUSPEND) audio_event("up to the HOME menu");
+    else if (hook == APTHOOK_ONSLEEP) audio_event("up to the sleep");
+    else if (hook == APTHOOK_ONRESTORE) audio_event("away in the HOME menu");
+    else if (hook == APTHOOK_ONWAKEUP) audio_event("asleep");
 }
 
 /* The program stopped moving (no frame for 5 seconds): what each part is doing goes to freeze.log, for
@@ -285,6 +289,7 @@ void port_close(void) {
     watching = false;
     port_closing = true;
     close_step("asked to close");
+    audio_event("up to the end");
     memcard_flush();
     gpu_thread_summary();
     platform_shutdown();
@@ -321,6 +326,7 @@ int platform_init(void) {
     atexit(on_exit_);
     aptHook(&apt_cookie, on_apt, NULL);
     sd_start();
+    LOGI("version " PORT_VERSION);
     audio_start();
     snd_thread_start();
     gpu_thread_start();
@@ -443,6 +449,7 @@ void platform_frame(void) {
         if (f) { fprintf(f, "%d,%08lX\n", frame, (unsigned long)hash_words(g_ram, sizeof g_ram)); fflush(f); }
     }
     update_stats(frame);
+    audio_frame();
 
     /* wait until the frame is due (59.29 Hz); short delays are caught up, long ones are not */
     const bool pace = opt_vpace && new_3ds && c3d_vblank_tick;
@@ -548,6 +555,7 @@ void platform_state_done(void) { snd_thread_hold(false); sd_state_snap(false); }
 void platform_state_loaded(void) {
     snd_thread_hold(false);
     snd_thread_loaded();
+    audio_loaded();
     gpu_thread_state(true);
 }
 void platform_crt(int mode) { (void)mode; }

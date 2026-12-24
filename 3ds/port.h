@@ -101,6 +101,9 @@ extern const char *audio_state;
 extern u32 audio_gaps;
 void audio_start(void);
 void audio_stop(void);
+void audio_frame(void);                            /* the sound chip's account in the log */
+void audio_loaded(void);
+void audio_event(const char *what);
 void audio_pause(void);                            /* the silence that just was is no gap */
 uint32_t hash_words(const void *p, size_t bytes);
 #define DEFAULTS 9                  /* raised when an option becomes the default */
