@@ -12,6 +12,7 @@
 #define DATA_DIR "sdmc:/3ds/hmbtn/"
 
 extern volatile bool port_closing;                   /* the program ends: from now on no thread waits for another, nor for the graphics chip */
+extern volatile bool port_left_running;              /* a thread did not end in its time: the program leaves without giving its memory back */
 void port_close(void) __attribute__((noreturn));     /* platform_3ds.c: the HOME menu closes the game */
 
 /* gpu_thread.c: the PS1 GPU (on its own CPU core: gpu_queue.c) and its picture */

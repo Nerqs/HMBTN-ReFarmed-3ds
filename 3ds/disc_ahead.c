@@ -157,6 +157,7 @@ void disc_ahead_stop(void) {
     quit = true;
     LightEvent_Signal(&go);
     if (R_SUCCEEDED(threadJoin(reader, 2000000000))) threadFree(reader);
+    else port_left_running = true;
     reader = NULL;
 }
 

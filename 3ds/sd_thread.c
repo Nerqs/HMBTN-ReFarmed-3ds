@@ -250,7 +250,7 @@ void sd_state_stop(void) {
     LightEvent_Signal(&made);
     if (R_FAILED(threadJoin(keeper, 1500000000))) {
         given_up = true;
-        if (R_FAILED(threadJoin(keeper, 400000000))) return;
+        if (R_FAILED(threadJoin(keeper, 400000000))) { port_left_running = true; return; }
     }
     threadFree(keeper);
     keeper = NULL;
@@ -260,7 +260,7 @@ void sd_stop(void) {
     if (!writer) return;
     closing = true;
     LightEvent_Signal(&stop);
-    if (R_FAILED(threadJoin(writer, 1000000000))) return;
+    if (R_FAILED(threadJoin(writer, 1000000000))) { port_left_running = true; return; }
     threadFree(writer);
     writer = NULL;
     sd_flush();

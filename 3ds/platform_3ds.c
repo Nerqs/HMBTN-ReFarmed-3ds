@@ -193,6 +193,8 @@ static void on_apt(APT_HookType hook, void *arg) {
 /* The program stopped moving (no frame for 5 seconds): what each part is doing goes to freeze.log, for
  * whoever looks for the reason.  Once, and not while the HOME menu is open. */
 static volatile bool watching = true, paused;
+static Thread watcher;
+static LightEvent watch_end;
 static uintptr_t main_sp;
 static void game_clock(FILE *f) {                   /* does the game's own time go on? */
     fprintf(f, "clock %llu, next event %llu, scale %lu, interrupts %lX of %lX, status %08lX, in one %d; events", (unsigned long long)g_cpu.cycles, (unsigned long long)g_cpu.next_event,
@@ -221,7 +223,8 @@ static void watchdog(void *arg) {
     int stalls = 0, reports = 0;
     u32 began = 0;                                  /* (text holds a stall not over yet) */
     while (watching) {
-        svcSleepThread(250000000);
+        LightEvent_WaitTimeout(&watch_end, 250000000);
+        if (!watching) break;
         u32 n = (u32)frame_count();
         still = n == last && n > 2 && !paused && aptIsActive() ? still + 1 : 0;
         last = n;
@@ -263,10 +266,23 @@ static void close_step(const char *what) {
     if (f) { fseek(f, at, SEEK_SET); at += fprintf(f, "%6.0f ms  %s\n", ms(svcGetSystemTick() - start), what); fclose(f); }
 }
 
+/* It ends before the program does: asleep on its own while exit() gave the memory back, it woke up now and then
+ * without its stack (the console's error screen, after all was saved). */
+static void watch_stop(void) {
+    if (!watcher) return;
+    watching = false;
+    LightEvent_Signal(&watch_end);
+    if (R_FAILED(threadJoin(watcher, 1000000000))) { port_left_running = true; return; }
+    threadFree(watcher);
+    watcher = NULL;
+}
+
 volatile bool port_closing;
-static volatile bool closed;
+volatile bool port_left_running;                    /* a thread did not end in its time: the memory must stay */
+static volatile bool closed, closer_done;
 static void closer(void *arg) {
     (void)arg;
+    watch_stop(); close_step("watch");
     ui_stop(); close_step("bottom screen");
     sd_state_stop(); close_step("save state");
     disc_ahead_stop(); close_step("disc");
@@ -275,9 +291,10 @@ static void closer(void *arg) {
     gpu_thread_stop(); close_step("graphics");
     gfxExit(); close_step("screens");
     sd_stop(); close_step("log");
-    closed = true;
+    closed = !port_left_running;
+    closer_done = true;
 }
-static void on_exit_(void) { if (!closed) closer(NULL); }
+static void on_exit_(void) { if (!closer_done) closer(NULL); }
 
 /* The HOME menu's "close".  The screens and the graphics chip may not be the program's then, and a
  * thread that waits for either would wait for ever: the parts are stopped by a thread of their own,
@@ -297,7 +314,7 @@ void port_close(void) {
     s32 prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     Thread t = threadCreate(closer, NULL, 32 * 1024, prio - 1, 0, false);
-    for (int i = 0; t && !closed && i < 250; i++) svcSleepThread(10000000);
+    for (int i = 0; t && !closer_done && i < 250; i++) svcSleepThread(10000000);
     aptUnhook(&apt_cookie);
     osSetSpeedupEnable(false);
     if (closed) {
@@ -334,7 +351,8 @@ int platform_init(void) {
     rename(DATA_DIR "perf.old", DATA_DIR "perf.new");  /* the last session's stays, in the room of the one before */
     rename(DATA_DIR "perf.csv", DATA_DIR "perf.old");
     rename(DATA_DIR "perf.new", DATA_DIR "perf.csv");
-    threadCreate(watchdog, NULL, 32 * 1024, 0x2D, gpu_core >= 0 ? 2 : 0, true);
+    LightEvent_Init(&watch_end, RESET_ONESHOT);
+    watcher = threadCreate(watchdog, NULL, 32 * 1024, 0x2D, gpu_core >= 0 ? 2 : 0, false);
     perf = sd_open_log(DATA_DIR "perf.csv", 512 << 10);
     if (perf) fprintf(perf, "snd_ms,pica_ms,draws,decodes,readbacks,pica_wait_ms,better3d,mids,frame,fps,work_ms,work_max_ms,game_ms,spu_ms,cd_ms,wait_ms,gpu_ms,present_ms,shown,gaps,func,filled,no_menu,no_pace,no_cut,no_draw,no_cam,no_two,repeats,area,x,z\n");
     sd_file(SD_PERF, perf);

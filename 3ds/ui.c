@@ -2511,7 +2511,7 @@ void ui_start(void) {
 void ui_stop(void) {
     if (!painter) return;
     quit = true;
-    if (R_FAILED(threadJoin(painter, 2000000000))) { painter = NULL; return; }
+    if (R_FAILED(threadJoin(painter, 2000000000))) { painter = NULL; port_left_running = true; return; }
     threadFree(painter);
     painter = NULL;
 }
