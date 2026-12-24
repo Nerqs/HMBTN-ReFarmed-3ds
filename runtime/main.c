@@ -749,7 +749,11 @@ int main(int argc, char **argv) {
     if (!log_file && !g_cfg.headless) {
         char lp[1200];
         snprintf(lp, sizeof lp, "%sHarvestMoonBTN.log", exe_dir);
-        if (!(log_file = fopen(lp, "w"))) {     /* the game folder read-only: the per-user folder */
+#ifdef __3DS__
+        FILE *sd_open_log(const char *path, long room);      /* 3ds/sd_thread.c */
+        log_file = sd_open_log(lp, 256 << 10);
+#endif
+        if (!log_file && !(log_file = fopen(lp, "w"))) {     /* the game folder read-only: the per-user folder */
             char d[1100];
             config_user_dir(d, sizeof d);
             snprintf(lp, sizeof lp, "%s/HarvestMoonBTN.log", d);

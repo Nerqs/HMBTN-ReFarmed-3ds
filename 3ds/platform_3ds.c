@@ -219,7 +219,7 @@ static void watchdog(void *arg) {
     while (watching) {
         svcSleepThread(250000000);
         u32 n = (u32)frame_count();
-        still = n == last && n > 60 && !paused && aptIsActive() ? still + 1 : 0;
+        still = n == last && n > 2 && !paused && aptIsActive() ? still + 1 : 0;
         last = n;
         if (still == 8 && !began && stalls < 40) { began = (u32)osGetTime() - 2000; stall_text(text, sizeof text, n); }
         if (!still && began) {                      /* it goes on */
@@ -254,8 +254,9 @@ static void watchdog(void *arg) {
 static void close_step(const char *what) {
     static u64 start;
     if (!start) start = svcGetSystemTick();
-    FILE *f = fopen(DATA_DIR "close.log", "a");
-    if (f) { fprintf(f, "%6.0f ms  %s\n", ms(svcGetSystemTick() - start), what); fclose(f); }
+    static long at;                                 /* (written over in place: sd_thread.c) */
+    FILE *f = at ? sd_open_over(DATA_DIR "close.log") : sd_open_log(DATA_DIR "close.log", 1024);
+    if (f) { fseek(f, at, SEEK_SET); at += fprintf(f, "%6.0f ms  %s\n", ms(svcGetSystemTick() - start), what); fclose(f); }
 }
 
 volatile bool port_closing;
@@ -283,7 +284,6 @@ void platform_shutdown(void);
 void port_close(void) {
     watching = false;
     port_closing = true;
-    remove(DATA_DIR "close.log");
     close_step("asked to close");
     memcard_flush();
     gpu_thread_summary();
@@ -325,10 +325,11 @@ int platform_init(void) {
     snd_thread_start();
     gpu_thread_start();
     ui_start();
-    remove(DATA_DIR "perf.old");                      /* the last session's stays */
+    rename(DATA_DIR "perf.old", DATA_DIR "perf.new");  /* the last session's stays, in the room of the one before */
     rename(DATA_DIR "perf.csv", DATA_DIR "perf.old");
+    rename(DATA_DIR "perf.new", DATA_DIR "perf.csv");
     threadCreate(watchdog, NULL, 32 * 1024, 0x2D, gpu_core >= 0 ? 2 : 0, true);
-    perf = fopen(DATA_DIR "perf.csv", "w");
+    perf = sd_open_log(DATA_DIR "perf.csv", 512 << 10);
     if (perf) fprintf(perf, "snd_ms,pica_ms,draws,decodes,readbacks,pica_wait_ms,better3d,mids,frame,fps,work_ms,work_max_ms,game_ms,spu_ms,cd_ms,wait_ms,gpu_ms,present_ms,shown,gaps,func,filled,no_menu,no_pace,no_cut,no_draw,no_cam,no_two,repeats,area,x,z\n");
     sd_file(SD_PERF, perf);
     ready = 1;

@@ -80,6 +80,10 @@ extern volatile u32 sd_since[SDW_COUNT];
 extern volatile u32 sd_longest[SDW_COUNT];
 void sd_begin(int who);
 void sd_end(int who);
+FILE *sd_open_over(const char *path);
+FILE *sd_open_log(const char *path, long room);
+FILE *sd_open_next(const char *path, const char *tmp, const char *old);
+bool sd_swap(const char *path, const char *tmp, const char *old);
 void sd_start(void);
 void sd_stop(void);
 void sd_line(int to, const char *text, int n);     /* never waits; from any thread */

@@ -5,6 +5,8 @@
 #include <errno.h>
 void sd_card_begins(void);              /* 3ds/sd_thread.c */
 void sd_card_ends(void);
+FILE *sd_open_next(const char *path, const char *tmp, const char *old);
+bool sd_swap(const char *path, const char *tmp, const char *old);
 #endif
 
 static uint8_t card[2][0x20000];
@@ -69,9 +71,14 @@ bool memcard_load(int slot, const char *path) {
         LOGI("memory card %d: %s", slot + 1, p);
         return true;
     }
-    char bad[1100];                     /* never formatted over: it may be read elsewhere */
-    snprintf(bad, sizeof bad, "%s.bad", path);
-    rename(path, bad);
+    for (int i = 0; i < 3; i++) {       /* never formatted over: they may be read elsewhere */
+        char p[1100], bad[1110];
+        snprintf(p, sizeof p, "%s%s", path, names[i]);
+        for (int k = 1; k < 10; k++) {
+            snprintf(bad, sizeof bad, "%s.bad%d", p, k);
+            if (rename(p, bad) == 0 || errno == ENOENT) break;
+        }
+    }
     memset(card[slot], 0, sizeof card[slot]);
     format_card(card[slot]);
     card_dirty[slot] = true;
@@ -113,25 +120,22 @@ void memcard_flush(void) {
         if (!card_dirty[s] || !card_path[s][0]) continue;
         char tmp[1100];
         snprintf(tmp, sizeof tmp, "%s.tmp", card_path[s]);
-        FILE *f = fopen(tmp, "wb");
-        if (!f) { LOGE("cannot write memory card %s", tmp); continue; }
 #ifdef __3DS__
         /* the SD card may fail and the power may go at any moment: the file there is replaced only by one written whole, and
          * stays under another name (.old) until the new one has its place */
         char old[1100];
         snprintf(old, sizeof old, "%s.old", card_path[s]);
         sd_card_begins();
+        FILE *f = sd_open_next(card_path[s], tmp, old);
+        if (!f) { sd_card_ends(); LOGE("cannot write memory card %s", tmp); continue; }
         bool whole = fwrite(card[s], 1, 0x20000, f) == 0x20000;
         whole = fclose(f) == 0 && whole;
-        if (whole) {
-            remove(old);
-            const bool had = rename(card_path[s], old) == 0;
-            whole = rename(tmp, card_path[s]) == 0;
-            if (!whole && had) rename(old, card_path[s]);
-        }
+        if (whole) whole = sd_swap(card_path[s], tmp, old);
         sd_card_ends();
         if (!whole) { LOGE("cannot write memory card %s: the file there stays", card_path[s]); continue; }
 #else
+        FILE *f = fopen(tmp, "wb");
+        if (!f) { LOGE("cannot write memory card %s", tmp); continue; }
         fwrite(card[s], 1, 0x20000, f);
         fclose(f);
         remove(card_path[s]);

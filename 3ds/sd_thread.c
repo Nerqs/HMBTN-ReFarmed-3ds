@@ -8,6 +8,8 @@
  * A save state's file (runtime/savestate.c) goes in pieces with a breath in between, so that the disc's
  * reads and the log get their turn on the card, and the bottom screen's painter goes on drawing. */
 #include "port.h"
+#include <sys/stat.h>
+#include <unistd.h>
 
 volatile u32 sd_since[SDW_COUNT], sd_longest[SDW_COUNT];
 void sd_begin(int who) { sd_since[who] = (u32)osGetTime() | 1; }
@@ -15,6 +17,74 @@ void sd_end(int who) {
     u32 took = (u32)osGetTime() - sd_since[who];
     if ((s32)took > 0 && took > sd_longest[who]) sd_longest[who] = took;
     sd_since[who] = 0;
+}
+
+/* The console's FAT driver looks for free room from the card's start on when it lost its place (the power was cut), and on a big,
+ * full card that is 10 MB of table: every file access of every thread waits, 12 s and more.  So nothing asks for room as the
+ * game runs: the files are there with their room, and are written over in place.
+ *
+ * A file written over from its start on (path must be a file of ours). */
+FILE *sd_open_over(const char *path) {
+    FILE *f = fopen(path, "r+b");
+    return f ? f : fopen(path, "wb");
+}
+/* ... a log: at least that long, and zeros after what is written */
+FILE *sd_open_log(const char *path, long room) {
+    FILE *f = sd_open_over(path);
+    if (!f) return NULL;
+    static u8 none[16384];
+    fseek(f, 0, SEEK_END);
+    if (ftell(f) > room) room = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    for (long at = 0; at < room; at += (long)sizeof none) if (fwrite(none, 1, sizeof none, f) != sizeof none) break;
+    fflush(f);
+    fseek(f, 0, SEEK_SET);
+    return f;
+}
+/* The file that takes path's place is written in tmp: the one before (old) is used for it, with its room */
+FILE *sd_open_next(const char *path, const char *tmp, const char *old) {
+    struct stat a;
+    if (stat(tmp, &a) && !stat(path, &a) && !stat(old, &a)) rename(old, tmp);
+    return sd_open_over(tmp);
+}
+/* ... and then: path is old from now on, tmp is path */
+bool sd_swap(const char *path, const char *tmp, const char *old) {
+    struct stat a;
+    const bool was = !stat(path, &a);
+    if (was) {
+        if (!stat(old, &a)) remove(old);
+        if (rename(path, old)) return false;
+    }
+    if (!rename(tmp, path)) return true;
+    if (was) rename(old, path);
+    return false;
+}
+/* the room for the next state of each slot and the next memory card, once, before it is needed */
+static void make_room(const char *path, long size) {
+    char tmp[300], old[300];
+    struct stat a;
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    snprintf(old, sizeof old, "%s.old", path);
+    if (!stat(tmp, &a) || !stat(old, &a)) return;
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    if (ftruncate(fileno(f), size)) LOGW("SD card: no room for %s", tmp);
+    fclose(f);
+}
+static void prepare(void) {
+    u32 t = (u32)osGetTime();
+    FILE *f = fopen(DATA_DIR "probe.tmp", "wb");      /* how long does the card take to find room? */
+    if (f) { ftruncate(fileno(f), 65536); fclose(f); remove(DATA_DIR "probe.tmp"); }
+    LOGI("SD card: room for a new file found in %lu ms", (unsigned long)((u32)osGetTime() - t));
+    t = (u32)osGetTime();
+    mkdir(DATA_DIR "states", 0777);
+    for (int i = 1; i <= 4; i++) {
+        char p[200];
+        snprintf(p, sizeof p, DATA_DIR "states/slot%d.state", i);
+        make_room(p, 4 << 20);
+    }
+    make_room(DATA_DIR "saves/card1.mcd", 0x20000);
+    LOGI("SD card: files ready in %lu ms", (unsigned long)((u32)osGetTime() - t));
 }
 
 void sd_card_begins(void) { sd_begin(SDW_CARD); }
@@ -88,6 +158,7 @@ void sd_file(int to, FILE *f) {
 static void writer_main(void *arg) {
     (void)arg;
     int quiet = 0;
+    prepare();
     while (!closing) {
         LightEvent_WaitTimeout(&stop, 1000000000);
         if (!wanted && ++quiet < 5) continue;       /* only the speed meter's lines: every 5 seconds */
@@ -102,7 +173,7 @@ static void writer_main(void *arg) {
 static LightEvent made;
 static volatile bool finishing, given_up;           /* the program closes: no more pauses; no more time */
 static Thread keeper;
-static u32 snap_ticks, piece_most, pieces;
+static u32 snap_ticks, piece_most, pieces;              /* piece_most: ms */
 static u64 snap_start;
 
 /* the game's side: from the threads' standstill until the machine is copied */
@@ -114,11 +185,11 @@ void sd_state_snap(bool begins) {
 /* savestate.c: one piece of the file; 0: it can't be written */
 int sd_state_piece(FILE *f, const void *p, size_t n) {
     if (given_up) return 0;
-    u64 t = svcGetSystemTick();
+    u32 t = (u32)osGetTime();
     sd_begin(SDW_STATE);
     bool ok = fwrite(p, 1, n, f) == n;
     sd_end(SDW_STATE);
-    u32 d = (u32)(svcGetSystemTick() - t);
+    u32 d = (u32)osGetTime() - t;
     if (d > piece_most) piece_most = d;
     pieces++;
     if (!finishing) svcSleepThread(3000000);
@@ -131,7 +202,7 @@ static void write_state_file(void) {
     u64 t = svcGetSystemTick();
     if (!savestate_write_now()) return;
     LOGI("save state: copied in %lu ms, file %lu ms, %lu pieces, the longest %lu ms", (unsigned long)(snap / CPU_TICKS_PER_MSEC),
-         (unsigned long)((svcGetSystemTick() - t) / CPU_TICKS_PER_MSEC), (unsigned long)pieces, (unsigned long)(piece_most / CPU_TICKS_PER_MSEC));
+         (unsigned long)((svcGetSystemTick() - t) / CPU_TICKS_PER_MSEC), (unsigned long)pieces, (unsigned long)piece_most);
 }
 
 static void keeper_main(void *arg) {

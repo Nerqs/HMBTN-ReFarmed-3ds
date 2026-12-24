@@ -242,10 +242,10 @@ void tastes_frame(int frame, bool title, bool control) {
 static void path_of(char *p, size_t n, const char *end) { snprintf(p, n, "%s/gostos.dat%s", g_cfg.save_dir, end); }
 
 void tastes_load(void) {
-    static const char *const end[3] = { "", ".tmp", ".bak" };
+    static const char *const end[4] = { "", ".old", ".tmp", ".bak" };
     char p[sizeof g_cfg.save_dir + 24];
     struct stat st;
-    for (int k = 0; k < 3; k++) {           /* (the new one, if it was cut short between the two names) */
+    for (int k = 0; k < 4; k++) {           /* (the new one, if it was cut short between the two names) */
         path_of(p, sizeof p, end[k]);
         FILE *f = fopen(p, "rb");
         bool ok = f && fread(&file, 1, sizeof file, f) == sizeof file && file.magic == MAGIC;
@@ -262,10 +262,11 @@ bool tastes_write(void) {                   /* false: could not */
     if (!dirty) return true;
     dirty = false;
     memcpy(&out, &file, sizeof out);
-    char p[sizeof g_cfg.save_dir + 24], t[sizeof g_cfg.save_dir + 24];
+    char p[sizeof g_cfg.save_dir + 24], t[sizeof g_cfg.save_dir + 24], old[sizeof g_cfg.save_dir + 24];
     path_of(p, sizeof p, "");
+    path_of(old, sizeof old, ".old");
     path_of(t, sizeof t, ".tmp");
-    FILE *f = fopen(t, "wb");
+    FILE *f = sd_open_next(p, t, old);                 /* (no new room asked for: sd_thread.c) */
     bool ok = f && fwrite(&out, 1, sizeof out, f) == sizeof out;
     if (f && fclose(f)) ok = false;
     if (!ok) return false;
@@ -276,6 +277,5 @@ bool tastes_write(void) {                   /* false: could not */
         if (!stat(p, &st)) { remove(b); if (rename(p, b)) return false; }
         broken = bak = false;
     }
-    remove(p);
-    return !rename(t, p);
+    return sd_swap(p, t, old);
 }
