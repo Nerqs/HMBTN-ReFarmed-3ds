@@ -59,6 +59,8 @@ aperte START para pausar e passar por elas com L e R.
 
 - **Larga**, 400×240, desenhada pela placa de vídeo do console (PICA200).
 - **3D melhorado:** cenário firme, sem o tremido do PlayStation, e cores mais suaves.
+- **Movimento suave:** a câmera e o cenário andam a 60 imagens por segundo, com o jogo em velocidade total.
+- **Corridas de cavalos e de cães** ocupam a tela inteira, sem esticar.
 
 ### Opções
 
@@ -67,11 +69,14 @@ save avisam antes e guardam uma cópia do cartão de memória. A maioria vem do
 [HMBTN-ReFarmed](https://github.com/d4rksp4rt4n/HMBTN-ReFarmed).
 
 <details>
-<summary><b>Conforto</b>: 24 opções</summary>
+<summary><b>Conforto</b>: 27 opções</summary>
 
 | Opção | O que faz |
 |---|---|
 | 3D melhorado | Cenário firme, sem tremer, e cores mais suaves |
+| Movimento suave | A câmera e o cenário andam suaves, a 60 imagens por segundo |
+| Imagem mais nítida | Fundo sem borrar. Desligada, os contornos tremem menos, mas o fundo fica mais suave |
+| Preencher as bordas | Chão no lugar do preto onde a visão larga passa do fim do lugar |
 | Trocar A e B | A confirma e B cancela, também nos textos |
 | Velocidade do texto | 1x é o original. Toque para mudar, até 4x |
 | Volume do som | 1x é o original, até 4x. Começa em 2x |
@@ -99,7 +104,7 @@ save avisam antes e guardam uma cópia do cartão de memória. A maioria vem do
 </details>
 
 <details>
-<summary><b>Jogo</b>: 17 opções</summary>
+<summary><b>Jogo</b>: 18 opções</summary>
 
 | Opção | O que faz |
 |---|---|
@@ -277,6 +282,9 @@ jogo são dos seus donos. É preciso ter a sua própria cópia.
 
 ## Créditos
 
+- Port para 3DS: [Nerqs](https://github.com/Nerqs).
+- Desempenho: [higorhgon](https://github.com/higorhgon), autor do renderizador e das otimizações que tornaram
+  possível a câmera a 60 quadros (desde a 8.17).
 - [HMBTN-ReFarmed](https://github.com/d4rksp4rt4n/HMBTN-ReFarmed), de d4rksp4rt4n (DarkSpartan): a base
   direta deste port, com as correções, as opções e as trapaças. O README dele está em
   [README-ReFarmed.md](README-ReFarmed.md).

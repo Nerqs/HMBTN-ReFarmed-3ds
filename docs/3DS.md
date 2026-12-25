@@ -27,4 +27,5 @@ does while it is fed. Everything there has to be tried on a console.
 `runtime/gpu.c` runs here as on the PC with Vulkan: it keeps VRAM, the wide picture, PGXP, the edge fill and
 the in-between pictures (`interp`), and gives each primitive to `c3d_renderer.c`, which keeps it until the
 picture is shown and converts the textures it needs. What the chip drew is not copied back into VRAM.
-`interp` and `edgefill` are off by default (both are in the options): they cost time in the town.
+`interp`, `edgefill` and `sharp` are on by default on the New 3DS models (all are in the options). With `sharp` off
+the top screen is drawn 800x480 and the chip averages each four dots: steadier edges, softer far scenery.

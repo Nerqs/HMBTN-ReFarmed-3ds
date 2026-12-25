@@ -521,7 +521,7 @@ void port_defaults(void) {
     g_cfg.autoslot = g_cfg.artfix = g_cfg.spritechair = g_cfg.shipreach = 0;
     g_cfg.staminabar = g_cfg.clock24 = g_cfg.birthdays = g_cfg.friendpage = 0;
     g_cfg.animalmarks = g_cfg.mailmark = g_cfg.tvmark = g_cfg.eggmarks = 0;
-    g_cfg.edgefill = g_cfg.mapext = 0;
+    g_cfg.mapext = 0;
     g_cfg.fastcard = g_cfg.fastload = g_cfg.quickui = g_cfg.skipscenes = 1;
     g_cfg.fast_cd = 8;
     g_cfg.emptybag = g_cfg.doorreach = g_cfg.eggreach = g_cfg.giftback = 1;
@@ -529,6 +529,7 @@ void port_defaults(void) {
     g_cfg.soundboost = 2;
     bool n3ds = false;
     APT_CheckNew3DS(&n3ds);
+    g_cfg.interp = g_cfg.edgefill = g_cfg.sharp = n3ds;          /* (59.8 fps with all three on the New 2DS; sharp halves the chip's work) */
     g_cfg.overclock = n3ds ? OVERCLOCK_DEFAULT : 100;            /* the PS1's processor, in percent (hmbtn.ini: overclock) */
     g_cfg.dualshock = 0;
     g_cfg.draw_threads = 0;
@@ -549,6 +550,7 @@ void port_loaded(void) {
     Config keep = g_cfg;                             /* (with what is always so, above) */
     port_defaults();
     keep.better3d = g_cfg.better3d;
+    keep.interp = g_cfg.interp; keep.edgefill = g_cfg.edgefill; keep.sharp = g_cfg.sharp;       /* (since 8.17) */
     if (defaults_done < 6) keep.giftback = g_cfg.giftback;
     if (defaults_done < 8 && keep.soundboost < 1) keep.soundboost = g_cfg.soundboost;
     if (defaults_done >= 5) { g_cfg = keep; port_defaults_new = true; return; }     /* (had all the others) */

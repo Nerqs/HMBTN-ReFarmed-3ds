@@ -14,7 +14,7 @@ APP_TITLE       := Harvest Moon BTN
 # the language of the bottom screen (3ds/lang/<language>.txt): build.py makes ui_text.h and ui_lang.mk from it
 -include $(B)/ui_lang.mk
 APP_DESCRIPTION ?= Native port - use your own copy of the game
-APP_AUTHOR      := HMBTN-ReFarmed-3ds
+APP_AUTHOR      := Nerqs, HMBTN-ReFarmed
 # the cow, from the player's disc (make_art.py, run by build.py)
 APP_ICON        := $(or $(wildcard $(B)/art/icon.png),$(CTRULIB)/default_icon.png)
 
