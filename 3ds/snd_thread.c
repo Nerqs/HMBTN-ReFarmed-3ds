@@ -9,8 +9,10 @@
 #include "spu.h"
 
 static const u32 *cd_data;
+extern uint32_t spu_exact, spu_total;        /* spu.c */
 
 int opt_sndthread = 1, opt_soundfill = 1;
+int opt_sndcore = 2;                         /* 3, 1: testing (away from the drawing) */
 bool snd_hurried;
 volatile bool snd_quiet;                     /* the game is paused: no sound of its own */
 volatile u32 tick_snd;
@@ -30,6 +32,7 @@ enum { T_WRITE = 1, T_DMA, T_RUN, T_STOP, T_MARK };
 static u32 ring[RING];
 static volatile u32 w_pos, r_pos;            /* free running */
 static LightEvent wake, progress;
+#define WAIT_MOST 1000000                    /* 1 ms, then it looks again: on the console a wake-up is lost now and then, and the game waited for ever */
 static Thread worker;
 static u16 regs[0x200];                      /* last value written */
 
@@ -128,7 +131,7 @@ static void worker_main(void *arg) {
 
 /* ------------------------------------------------------------------ the game's side */
 static void reserve(u32 n) {
-    while (RING - (w_pos - r_pos) < n) LightEvent_Wait(&progress);
+    while (RING - (w_pos - r_pos) < n) LightEvent_WaitTimeout(&progress, WAIT_MOST);
 }
 static void publish(u32 pos) {
     __dmb();
@@ -144,7 +147,7 @@ static void put(u32 c) {
 void snd_thread_sync(void) {
     if (!worker || r_pos == w_pos) return;
     snd_syncs++;
-    while (r_pos != w_pos) LightEvent_Wait(&progress);
+    while (r_pos != w_pos) LightEvent_WaitTimeout(&progress, WAIT_MOST);
     __dmb();
 }
 
@@ -168,7 +171,7 @@ uint16_t __wrap_spu_read16(uint32_t off) {
     if (worker && opt_sndthread != 2 && off < 0x180 && (off & 0xF) == 0xC && mark >= 2) {   /* (2: testing, exact) */
         u32 m = mark - 1, i = off >> 4;
         if (key_on[i] > m) return 0x7FFF;    /* started since: not free */
-        while ((s32)(mark_done - m) < 0) LightEvent_Wait(&progress);
+        while ((s32)(mark_done - m) < 0) LightEvent_WaitTimeout(&progress, WAIT_MOST);
         __dmb();
         return env[m & 3][i];
     }
@@ -244,6 +247,7 @@ void snd_thread_hold(bool on) {
 void snd_thread_report(FILE *f) {
     fprintf(f, "sound thread: ring read %lu of %lu, at %08lX, marks %lu of %lu\n", (unsigned long)r_pos, (unsigned long)w_pos, (unsigned long)ring[r_pos & MASK],
             (unsigned long)mark_done, (unsigned long)mark);
+    fprintf(f, "sound made sample by sample: %lu of %lu\n", (unsigned long)spu_exact, (unsigned long)spu_total);
 }
 
 void snd_thread_start(void) {
@@ -252,7 +256,10 @@ void snd_thread_start(void) {
     LightEvent_Init(&progress, RESET_ONESHOT);
     LightLock_Init(&fill_lock);
     /* before the graphics (2F): a late picture is seen less than a gap is heard */
-    worker = threadCreate(worker_main, NULL, 32 * 1024, 0x2E, 2, false);
+    if (opt_sndcore == 1) APT_SetAppCpuTimeLimit(80);     /* (the system's core: a share of it) */
+    if (opt_sndcore != 2) worker = threadCreate(worker_main, NULL, 32 * 1024, opt_sndcore == 1 ? 0x18 : 0x2E, opt_sndcore, false);
+    if (worker) LOGI("sound on core %d", opt_sndcore);
+    else worker = threadCreate(worker_main, NULL, 32 * 1024, 0x2E, 2, false);
     if (!worker) LOGW("sound stays on the main core");
 }
 
@@ -262,4 +269,5 @@ void snd_thread_stop(void) {
     threadJoin(worker, U64_MAX);
     threadFree(worker);
     worker = NULL;
+    LOGI("sound made sample by sample: %lu of %lu", (unsigned long)spu_exact, (unsigned long)spu_total);
 }

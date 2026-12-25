@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include "port.h"
 #include "ui.h"
+#include "c3d_renderer.h"
 #include "psx_recomp.h"
 #include "text_pt.h"
 #include "overlay.h"
@@ -52,6 +53,9 @@ typedef struct {
 #define P(key, field, on, save, restart) { #key, T(opt_##key), T(opt_##key##_about), &g_cfg.field, on, save, restart, 0, 0 }
 static Patch comfort[] = {
     P(better3d, better3d, 1, 0, 0),
+    P(interp, interp, 1, 0, 0),
+    P(sharp, sharp, 1, 0, 0),
+    P(edgefill, edgefill, 1, 0, 0),
     P(abswap, abswap, 1, 0, 0),
     P(textspeed, textspeed, 2, 0, 0),
     P(soundboost, soundboost, 2, 0, 0),
@@ -94,6 +98,7 @@ static Patch rules[] = {
     P(outfitshop, outfitshop, 1, 1, 1),
     P(easyfish, easyfish, 1, 0, 0),
     P(minedig, minedig, 1, 0, 0),
+    P(fairrace, fairrace, 1, 0, 0),
 };
 static Patch cheats[] = {
     P(cheat_stamina, cheat_stamina, 1, 0, 0),
@@ -1245,6 +1250,40 @@ static void button_names(void) {
 }
 
 #define SHOWN_TEXT 0x8006E110u           /* runtime/friends.c */
+/* the PS1's signs in the game's letters (6D circle, 6E cross, 6F triangle, 70 square) are this console's buttons */
+static bool is_sign(u32 c) { return c >= 0x6D && c <= 0x70; }
+static u16 button_letter(u32 sign) {
+    return (u16)(sign == 0x6D ? (g_cfg.abswap ? 'B' : 'A') - 'A' : sign == 0x6E ? (g_cfg.abswap ? 'A' : 'B') - 'A' : sign == 0x6F ? 'X' - 'A' : 'Y' - 'A');
+}
+/* the ones of the page on how to play, in the program itself (not the font's own list of signs, before them); a state loaded
+ * may bring them back, and A and B may be swapped as the game runs */
+static void help_page_signs(void) {
+    static struct { u32 at; u8 sign; } found[16];
+    static int n = -1;
+    if (n < 0) {
+        n = 0;
+        for (u32 a = 0x80053A00u; a < 0x80054000u && n < COUNT(found); a += 2) {
+            u32 c = MEM_R16(a), before = MEM_R16(a - 2), after = MEM_R16(a + 2);
+            if (is_sign(c) && !is_sign(before) && !is_sign(after)) { found[n].at = a; found[n++].sign = (u8)c; }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        const u16 want = button_letter(found[i].sign), c = MEM_R16(found[i].at);
+        if (c != want && (is_sign(c) || c == button_letter(0x6D) || c == button_letter(0x6E))) MEM_W16(found[i].at, want);
+    }
+}
+static u32 game_letter(char c) { return c >= 'A' && c <= 'Z' ? (u32)(c - 'A') : c >= 'a' && c <= 'z' ? (u32)(c - 'a') + 0x20 : 0x0FFD; }
+/* words of the text shown, in place: the new ones are not longer */
+static void reword(const char *from, const char *to) {
+    const u32 n = (u32)strlen(from), m = (u32)strlen(to);
+    for (u32 i = 0; i + n < 0x800 && MEM_R16(SHOWN_TEXT + i * 2) != 0xFFFF; i++) {
+        u32 k = 0;
+        while (k < n && MEM_R16(SHOWN_TEXT + (i + k) * 2) == game_letter(from[k])) k++;
+        if (k < n) continue;
+        for (k = 0; k < n; k++) MEM_W16(SHOWN_TEXT + (i + k) * 2, (u16)(k < m ? game_letter(to[k]) : 0x0FFD));
+        return;
+    }
+}
 /* a text was loaded: two signs side by side stand for a name that is not told, not for a button */
 void __real_birthday_text_loaded(void);
 void __wrap_birthday_text_loaded(void) {
@@ -1253,13 +1292,17 @@ void __wrap_birthday_text_loaded(void) {
         u32 c = MEM_R16(SHOWN_TEXT + i * 2);
         if (c == 0xFFFF) break;
         if (c >= 0x6D && c <= 0x70 && MEM_R16(SHOWN_TEXT + i * 2 + 2) == c) { MEM_W16(SHOWN_TEXT + i * 2, 0x62); MEM_W16(SHOWN_TEXT + i * 2 + 2, 0x62); i++; }
+        else if (is_sign(c)) MEM_W16(SHOWN_TEXT + i * 2, button_letter(c));
     }
+    /* the horse race's tickets: START takes what was chosen and pays, it cancels nothing (80103964) */
+    if (GAME_PT) reword("Parar de comprar", "Pagar e sair"); else reword("Quit buying tickets", "Pay and leave");
 }
 
 void ui_frame(int frame, bool held, int x, int y) {
     clock_now = frame;
     static bool named;
     if (!named) { named = true; button_names(); }
+    if (frame % 16 == 0) help_page_signs();
     if (dump_at && frame % dump_at == 0) dump();
     if (n_script | n_shots | n_pokes) run_script(frame, &held, &x, &y);
     look_for_demo();
@@ -1412,12 +1455,23 @@ static void draw_bar(int x, int y, int w, int h, int v, int most, u16 c) {
     draw_rect(x + 1, y + 1, (w - 2) * v / most, h - 2, c);
 }
 
-static void draw_hearts(int x, int y, int v) {      /* 0-255: ten hearts */
+static void draw_hearts_in(int x, int y, int v, u16 full) {      /* 0-255: ten hearts */
     static const u8 shape[7] = { 0x36, 0x7F, 0x7F, 0x7F, 0x3E, 0x1C, 0x08 };
     for (int i = 0; i < 10; i++, x += 9)
         for (int j = 0; j < 7; j++)
             for (int k = 0; k < 7; k++)
-                if (shape[j] >> k & 1) draw_dot(x + k, y + j, v >= (i + 1) * 25 ? (j == 1 && k == 2 ? PALE : RED) : v >= i * 25 + 13 && k < 4 ? RED : SHUT);
+                if (shape[j] >> k & 1) draw_dot(x + k, y + j, v >= (i + 1) * 25 ? (j == 1 && k == 2 ? PALE : full) : v >= i * 25 + 13 && k < 4 ? full : SHUT);
+}
+static void draw_hearts(int x, int y, int v) { draw_hearts_in(x, y, v, RED); }
+/* A bachelorette's love (+4 of her record, 0-65535) is what the game counts for her: her friendship (+2), which this page showed,
+ * is never raised by the game.  Her hearts have the colour of the heart in her talks, and are all full where it turns red. */
+#define GIRLS 5                                     /* the first of people[] */
+static int love_hearts(int love) { return love >= 60000 ? 250 : love * 250 / 60000; }
+static u16 love_colour(int love) {
+    static const struct { u16 from, c; } at[] = { { 60000, RED }, { 50000, RGB(240, 128, 32) }, { 40000, RGB(224, 184, 0) },
+        { 30000, RGB(48, 168, 72) }, { 20000, RGB(56, 112, 232) }, { 5000, RGB(152, 72, 208) } };
+    for (int i = 0; i < COUNT(at); i++) if (love >= at[i].from) return at[i].c;
+    return INK;                                     /* the black heart */
 }
 
 static void header(const Carried *c) {
@@ -1670,7 +1724,10 @@ static void draw_head(int i, int x, int y) {
 static void page_map(void) {
     int who[PLACES + 1][COUNT(people)], n[PLACES + 1] = { 0 }, mine = place_of(s16_at(AREA)), turn = tick / 90;
     const u16 *m = art_map(s16_at(TIME + 2) & 3);
-    if (m) draw_image(0, H_HEAD, m, 320, 176, false);
+    if (m) {
+        draw_image(0, H_HEAD, m, 320, 176, false);
+        draw_image(0, H_HEAD + 176, m + 174 * 320, 320, H_PAGE - 176, false);       /* the last rows again, down to the tabs */
+    }
     for (int i = 0; i < COUNT(people); i++) {
         int p = place_of(s16_at(PERSON(people[i].id) + 20));
         if (p == AWAY) continue;
@@ -1698,7 +1755,7 @@ static void page_map(void) {
     }
     if (place_sel >= 0) {
         int p = place_sel, y = places[p].y > 88 ? H_HEAD + 2 : Y_TABS - 60;
-        draw_window(2, y, 316, 58);
+        draw_window(2, y, 316, y == Y_TABS - 60 ? 60 : 58);           /* (down to the tabs) */
         art_text(10, y + 5, 1, LEFT, INK, 200, places[p].name);
         if (!n[p]) art_text(10, y + 28, 1, LEFT, SOFT, 0, p == mine ? T(only_you) : T(nobody_here));
         for (int k = 0; k < n[p] && k < 8; k++) {
@@ -1983,11 +2040,12 @@ static void page_crops(void) {
 }
 
 /* the people's page has the Harvest Sprites after the others */
-typedef struct { const char *name; u32 rec; int id, hearts, place, season, day; bool elf, talked, gave; } Person;
+typedef struct { const char *name; u32 rec; int id, hearts, place, season, day; u16 heart; bool elf, talked, gave; } Person;
 static Person person_at(int i) {
     Person p;
     memset(&p, 0, sizeof p);
     p.elf = i >= COUNT(people);
+    p.heart = RED;
     if (p.elf) {
         u32 r = ELF(i - COUNT(people));
         p.name = elves[i - COUNT(people)].name;
@@ -2002,6 +2060,7 @@ static Person person_at(int i) {
         p.name = people[i].name;
         p.id = people[i].id;
         p.hearts = MEM_R16(r + 2) & 255;
+        if (i < GIRLS) { int love = MEM_R16(r + 4); p.hearts = love_hearts(love); p.heart = love_colour(love); }
         p.talked = (f & 0x400) != 0;
         p.gave = (f & 0x200) != 0;
         p.place = place_of(s16_at(r + 20));
@@ -2044,7 +2103,7 @@ static void page_person(int i) {
     draw_window(2, H_HEAD + 1, 316, Y_LIKES - H_HEAD - 2);
     draw_face(i, 8, H_HEAD + 5);
     art_text(38, H_HEAD + 10, 1, LEFT, INK, 56, p.name);
-    draw_hearts(98, H_HEAD + 13, p.hearts);
+    draw_hearts_in(98, H_HEAD + 13, p.hearts, p.heart);
     draw_well(X_BACK, H_HEAD + 5, 64, 20, WELL);
     art_text(X_BACK + 32, H_HEAD + 9, 1, CENTER, INK, 60, T(back));
     bool today = p.day && p.season == s16_at(TIME + 2) && p.day == s16_at(TIME + 4) + 1;
@@ -2114,7 +2173,7 @@ static void page_people(void) {
         Person p = person_at(i);
         draw_face(i, 8, y + 8);
         art_text(40, y + 8, 1, LEFT, INK, 54, p.name);
-        draw_hearts(96, y + 10, p.hearts);
+        draw_hearts_in(96, y + 10, p.hearts, p.heart);
         art_text(306, y + 8, 1, RIGHT, SOFT, 116, whereabouts(&p));
         if (!p.elf) art_text(40, y + 23, 1, LEFT, p.talked ? GREEN : SHUT, 0, p.talked ? T(talked) : T(talk));
         art_text(112, y + 23, 1, LEFT, p.gave ? GREEN : SHUT, 0, p.gave ? T(gave) : T(gift));
@@ -2348,13 +2407,14 @@ static void paint(void) {
     if (question) page_question(question);
     if (note[0]) {
         if (p == BAG && c.in_game) draw_window(2, Y_TEXT, 316, Y_TABS - Y_TEXT);     /* in place of the description */
-        else draw_window(8, Y_TABS - 30, 304, 28);
+        else draw_window(8, Y_TABS - 30, 304, 30);
         art_text(160, p == BAG && c.in_game ? (Y_TEXT + Y_TABS) / 2 - 6 : Y_TABS - 21, 1, CENTER, INK, 296, note);
     }
 }
 
 /* ------------------------------------------------------------------ the painter's thread */
-int config_save(const char *section, const char *key, const char *value);       /* runtime/main.c */
+int config_save(const char *section, const char *key, const char *value);       /* runtime/main.c: in memory, */
+int config_write(void);                             /* and all of them to hmbtn.ini */
 
 static void save_options(void) {
     char v[16];
@@ -2376,8 +2436,10 @@ static void save_options(void) {
     }
     if (ok && port_defaults_new) {
         snprintf(v, sizeof v, "%d", DEFAULTS);
-        if (config_save("port", "defaults", v)) port_defaults_new = false;
+        if (!config_save("port", "defaults", v)) ok = false;
     }
+    if (!config_write()) ok = false;                /* (all of them at once) */
+    else if (ok) port_defaults_new = false;
     if (!ok) say(T(sd_write_failed));
 }
 
@@ -2443,15 +2505,16 @@ void ui_start(void) {
     hidSetRepeatParameters(20, 6);
     if (!draw_start()) { LOGE("no system font: the bottom screen stays empty"); return; }
     g_names_below = 1;                              /* (ui_keys.c) */
-    /* core 2, after the sound and the graphics: in the town the game leaves nothing of core 0 */
-    painter = threadCreate(painter_main, NULL, 64 * 1024, 0x38, 2, false);
+    /* core 3, after the pictures shown (or 2, after the sound and the graphics, which now and then fill it):
+     * in the town the game leaves nothing of core 0 */
+    painter = threadCreate(painter_main, NULL, 64 * 1024, 0x38, c3d_free_core(), false);
     if (!painter) painter = threadCreate(painter_main, NULL, 64 * 1024, 0x38, 0, false);
 }
 
 void ui_stop(void) {
     if (!painter) return;
     quit = true;
-    if (R_FAILED(threadJoin(painter, 2000000000))) { painter = NULL; return; }
+    if (!thread_ended(painter, 2000000000)) { painter = NULL; port_left_running = true; return; }
     threadFree(painter);
     painter = NULL;
 }

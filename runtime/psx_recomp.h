@@ -266,6 +266,8 @@ void p2view_frame(CPU *c);      /* entry of the farm's frame: run once more for 
 extern int g_view2_run;         /* ... while that run goes */
 void p2_tick_begin(void);
 void cheats_tick(void);
+uint32_t race_tile_left(uint32_t x, int w);     /* fixes.c: the races in the wide picture */
+uint32_t race_line_seen(uint32_t from_middle, uint32_t seen);
 uint32_t farm_score_berries(uint32_t score);    /* fixes.c: the summary page's farm score */
 void first_house_cabinet(void);                 /* ... the first house's boxes open the cabinet */
 void small_draw_room(void);                     /* ... more room for the 2D drawing */
@@ -392,6 +394,7 @@ void build_card_save(void);
 void build_card_load(void);      /* fixes.c: the greenhouse stands through the storms */
 uint32_t bulk_feed_most(CPU *c, uint32_t most);   /* ... and fodder / chicken feed up to 999 */
 uint32_t egg_reach(uint32_t half, uint32_t item);       /* eggs picked up from wider (eggreach) */
+void race_form(CPU *c);                                 /* closer horse races (fairrace) */
 void fish_window(CPU *c);                               /* easier fishing (easyfish) */
 uint32_t fish_wait(uint32_t wait);
 void fish_bite(CPU *c);
@@ -487,6 +490,29 @@ int p2_trade_kind(CPU *c);
 int p2_bump(CPU *c);
 uint32_t p2_x_target(uint32_t kind);
 void trace_func(CPU *c, uint32_t addr);
+
+/* What the 3DS does without running the game's code turn by turn, with the same result: waits
+ * (sched.c, sio.c), and the polygons of a model (gte.c). Elsewhere that code runs as it is. */
+#ifdef __3DS__
+void sio_poll_skip(CPU *c, uint32_t addr, uint32_t mask, uint32_t turn);
+void timer2_wait_skip(CPU *c);
+void timer2_ack_skip(CPU *c);
+void vsync_wait_skip(CPU *c);
+void model_run(CPU *c, int kind);
+#define SIO_SKIP(c, addr, mask) sio_poll_skip(c, addr, mask, CYC(9))
+#define TIMER2_SKIP(c) timer2_wait_skip(c)
+#define ACK_SKIP(c) timer2_ack_skip(c)
+#define VSYNC_SKIP(c) vsync_wait_skip(c)
+#define MODEL_RUN(kind, hdr) do { \
+    if ((int32_t)c->r[22] > 0 && (MEM_R32(c->r[18]) & 0xFDFF0000u) == (hdr)) model_run(c, kind); \
+} while (0)
+#else
+#define SIO_SKIP(c, addr, mask) ((void)0)
+#define TIMER2_SKIP(c) ((void)0)
+#define ACK_SKIP(c) ((void)0)
+#define VSYNC_SKIP(c) ((void)0)
+#define MODEL_RUN(kind, hdr) ((void)0)
+#endif
 
 #define EVCHK() do { if (UNLIKELY(c->cycles >= c->next_event)) events_run(c); } while (0)
 #define FUNC_ENTER(a) do { c->cur_func = (a); if (UNLIKELY(g_trace_calls)) trace_func(c, (a)); EVCHK(); } while (0)

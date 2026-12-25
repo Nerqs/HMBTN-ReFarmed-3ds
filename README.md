@@ -58,6 +58,8 @@ tabs at the bottom, or press START to pause and flip through them with L and R.
 
 - **Widescreen**, 400×240, drawn by the console's graphics chip (PICA200).
 - **Better 3D:** steady scenery, without the PlayStation's wobble, and smoother colours.
+- **Smooth motion:** the camera and the scenery move at 60 pictures a second, with the game at full speed.
+- **Horse and dog races** fill the whole screen, without stretching.
 
 ### Options
 
@@ -66,11 +68,14 @@ save ask first and keep a copy of your memory card. Most of them come from
 [HMBTN-ReFarmed](https://github.com/d4rksp4rt4n/HMBTN-ReFarmed).
 
 <details>
-<summary><b>Comfort</b>: 24 options</summary>
+<summary><b>Comfort</b>: 27 options</summary>
 
 | Option | What it does |
 |---|---|
 | Better 3D | Steady scenery, no wobble, smoother colours |
+| Smooth motion | The camera and the scenery move smoothly, at 60 pictures a second |
+| Sharper picture | Clear far scenery. Turned off, edges shake less but far away it is softer |
+| Fill the edges | Ground instead of black where the wide view goes past the end of a place |
 | Swap A and B | A confirms and B cancels, in text too |
 | Text speed | 1x is the original. Tap to go up to 4x |
 | Sound volume | 1x is the original, up to 4x. Starts at 2x |
@@ -98,7 +103,7 @@ save ask first and keep a copy of your memory card. Most of them come from
 </details>
 
 <details>
-<summary><b>Game</b>: 17 options</summary>
+<summary><b>Game</b>: 18 options</summary>
 
 | Option | What it does |
 |---|---|
@@ -117,6 +122,7 @@ save ask first and keep a copy of your memory card. Most of them come from
 | Choose what's built | You pick the order with the carpenter |
 | Hire the Sprites | Paid, for a week or 30 days |
 | Clothes shop | Anna sells overalls in 10 colours |
+| Closer horse races | The horses of the Spring 18 race are more alike and have good and bad days, so the favorite wins less often. Odds and prizes stay. Off by default |
 | Easier fishing | A sound at the bite, more time to reel in, shorter waits and less junk. Off by default |
 | Whole mine floor | Edges and around the ladder give ore too. Off by default |
 
@@ -270,6 +276,9 @@ and the game belong to their owners. You need your own copy.
 
 ## Credits
 
+- 3DS port: [Nerqs](https://github.com/Nerqs).
+- Performance: [higorhgon](https://github.com/higorhgon), whose renderer and optimizations made the 60 fps camera
+  possible (since 8.17).
 - [HMBTN-ReFarmed](https://github.com/d4rksp4rt4n/HMBTN-ReFarmed), by d4rksp4rt4n (DarkSpartan): the base
   of this port, with its fixes, options and cheats. Its README is in [README-ReFarmed.md](README-ReFarmed.md).
 - [HarvestMoonBTN-Recomp](https://github.com/GabrielBigardi/HarvestMoonBTN-Recomp), by Gabriel Bigardi:

@@ -14,7 +14,8 @@ extern int g_vk_cpu_off;    /* gpu.c doesn't draw (polygons, rectangles, lines) 
  * point p (drawing offset included) goes to c + d + (p - c) * s; x, y: a rectangle's corner;
  * clip0 .. clip1: the upscaled columns a menu tile's copy may draw to (clip1 <= clip0: any);
  * z: the anchor's depth for the depth test (0: none; gpu.c sprite_depth_tag) */
-typedef struct { float cx, cy, dx, dy, sx, sy; int32_t x, y, clip0, clip1; float z; } VkXform;
+typedef struct { float cx, cy, dx, dy, sx, sy; int32_t x, y, clip0, clip1; float z;
+                 float mz; } VkXform;     /* mz: the 3DS's in-between pictures (gpu.c vk_sprite) */
 
 /* A texture pack image drawn instead of the texels (gpu.c texpack_box / texpack_quad): its pixel
  * for texel (u, v) is ((u - u0) * su, (v - v0) * sv); key: the image's key in the pack */

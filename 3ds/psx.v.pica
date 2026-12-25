@@ -1,0 +1,101 @@
+; PICASSO vertex shader for HMBTN-ReFarmed 3DS (Citro3D PS1 GPU renderer)
+; Supports 2D/3D PS1 coordinates in VRAM/screen space with PGXP perspective-correct W.
+;
+; Uniforms:
+;   c0..c3: projection matrix (4x4 ortho-tilt matrix mapping screen pixels -> clip space)
+;
+; Inputs:
+;   v0: position (x, y, z, w) where w = PGXP depth (>0) or 1.0 for affine
+;   v1: texcoord (u, v) in normalized [0..1]
+;   v2: vertex color (r, g, b, a) in [0..1]
+;   v3: ax, ay, az: 0: stays; -1: a point of the world; > 0: moves as the anchor; -2: with the player
+
+.fvec projection[4]
+; An in-between picture (midon): each point as the camera halfway sees it (c3d_mid_set).
+;   midway: from ((x - cx) z, (y - cy) z, z, 1) to the new x and y times z, and z
+;   centre: cx, cy;  player: how far what stands with the player moves
+.fvec midway[3]
+.fvec centre
+.fvec player
+.bool midon
+
+.constf myconst(0.0, 1.0, 0.00392156862745, 0.5)
+.constf midconst(-1.5, 16.0, 0.0, 1.0)
+.alias  ones   myconst.yyyy
+.alias  inv255 myconst.zzzz
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.alias inpos v0
+.alias intex v1
+.alias inclr v2
+.alias inanc v3
+
+; r3: x, y, depth -> r4.xy: how far it moves, r3.z: its new depth (nearer than 16: as it is)
+.proc midpoint
+	add r5.xy,  -centre.xy, r3.xy
+	mul r5.xy,  r5.xy, r3.zz
+	mov r5.z,   r3.z
+	mov r5.w,   midconst.w
+	dp4 r6.x,   midway[0], r5
+	dp4 r6.y,   midway[1], r5
+	dp4 r6.z,   midway[2], r5
+	mov r4,     midconst.zzzz
+	cmp midconst.yy, gt, gt, r6.zz
+	ifc !cmp.x
+		rcp r7.x,   r6.z
+		mul r6.xy,  r6.xy, r7.xx
+		add r6.xy,  centre.xy, r6.xy
+		add r4.xy,  r6.xy, -r3.xy
+		mov r3.z,   r6.z
+	.end
+.end
+
+.proc main
+	; the point: x, y and its depth (r2.x)
+	mov r0.xyz, inpos.xyz
+	mov r0.w,   ones
+	mov r2.x,   inpos.w
+
+	ifu midon
+		mov r1.xyz, inanc.xyz
+		cmp midconst.zz, gt, lt, r1.zz
+		ifc cmp.y
+			mov r3.xyz, r1.xyz
+			call midpoint
+			add r0.xy,  r0.xy, r4.xy
+		.else
+			ifc cmp.x
+				cmp midconst.xx, gt, gt, r1.zz
+				ifc cmp.x
+					add r0.xy,  player.xy, r0.xy
+				.else
+					mov r3.xy,  r0.xy
+					mov r3.z,   r2.x
+					call midpoint
+					add r0.xy,  r0.xy, r4.xy
+					mov r2.x,   r3.z
+				.end
+			.end
+		.end
+	.end
+
+	; Transform by ortho-tilt projection matrix -> clip space in r1
+	dp4 r1.x, projection[0], r0
+	dp4 r1.y, projection[1], r0
+	dp4 r1.z, projection[2], r0
+	dp4 r1.w, projection[3], r0
+
+	; Multiply clip-space xyzw by inpos.w for PGXP perspective-correct interpolation.
+	; Since r1.w == 1.0 for ortho, outpos = (r1.xyz * w, w), so hardware 1/w division
+	; recovers exact (r1.x, r1.y, r1.z) while interpolating UVs perspectively!
+	mul outpos, r1, r2.x
+
+	; Pass through texcoord and normalize ubyte4 color (0..255 -> 0..1)
+	mov outtc0, intex
+	mul outclr, inv255, inclr
+
+	end
+.end

@@ -1,6 +1,14 @@
 /* Memory card storage: raw 128 KiB images (same format as common .mcd/.mcr files). */
 #include "psx.h"
 #include "text_pt.h"
+#ifdef __3DS__
+#include <errno.h>
+#include <sys/stat.h>
+void sd_card_begins(void);              /* 3ds/sd_thread.c */
+void sd_card_ends(void);
+FILE *sd_open_next(const char *path, const char *tmp, const char *old);
+bool sd_swap(const char *path, const char *tmp, const char *old);
+#endif
 
 static uint8_t card[2][0x20000];
 static char card_path[2][1024];
@@ -36,9 +44,51 @@ static void format_card(uint8_t *c) {
     memcpy(c + 63 * 128, c, 128);
 }
 
+#ifdef __3DS__
+static bool read_card(int slot, const char *path) {
+    for (int k = 0; k < 3; k++) {       /* (the SD card may answer the second time) */
+        errno = 0;
+        FILE *f = fopen(path, "rb");
+        if (!f && errno == ENOENT) return false;
+        size_t n = f ? fread(card[slot], 1, 0x20000, f) : 0;
+        if (f) fclose(f);
+        if (n == 0x20000 && card[slot][0] == 'M' && card[slot][1] == 'C') return true;
+    }
+    LOGW("memory card %s can't be read", path);
+    return false;
+}
+#endif
+
 bool memcard_load(int slot, const char *path) {
     snprintf(card_path[slot], sizeof card_path[slot], "%s", path);
     card_present[slot] = true;
+#ifdef __3DS__
+    /* the power went, or the SD card failed, as it was written: the one before it, or the new one */
+    static const char *const names[] = { "", ".old", ".tmp" };
+    for (int i = 0; i < 3; i++) {
+        char p[1100];
+        snprintf(p, sizeof p, "%s%s", path, names[i]);
+        if (!read_card(slot, p)) continue;
+        LOGI("memory card %d: %s", slot + 1, p);
+        return true;
+    }
+    for (int i = 0; i < 3; i++) {       /* never formatted over: they may be read elsewhere */
+        char p[1100], bad[1110];
+        snprintf(p, sizeof p, "%s%s", path, names[i]);
+        for (int k = 1; k < 10; k++) {
+            snprintf(bad, sizeof bad, "%s.bad%d", p, k);
+            struct stat a;
+            if (stat(bad, &a) == 0) continue;
+            rename(p, bad);
+            break;
+        }
+    }
+    memset(card[slot], 0, sizeof card[slot]);
+    format_card(card[slot]);
+    card_dirty[slot] = true;
+    memcard_flush();
+    return true;
+#endif
     FILE *f = fopen(path, "rb");
     if (f) {
         size_t n = fread(card[slot], 1, 0x20000, f);
@@ -74,12 +124,30 @@ void memcard_flush(void) {
         if (!card_dirty[s] || !card_path[s][0]) continue;
         char tmp[1100];
         snprintf(tmp, sizeof tmp, "%s.tmp", card_path[s]);
+#ifdef __3DS__
+        /* the SD card may fail and the power may go at any moment: the file there is replaced only by one written whole, and
+         * stays under another name (.old) until the new one has its place */
+        char old[1100];
+        snprintf(old, sizeof old, "%s.old", card_path[s]);
+        sd_card_begins();
+        FILE *f = sd_open_next(card_path[s], tmp, old);
+        if (!f) { sd_card_ends(); LOGE("cannot write memory card %s", tmp); continue; }
+        /* its first frame last: a file cut short here has no "MC" and is not taken for a card */
+        static const uint8_t none[128];
+        bool whole = fwrite(none, 1, 128, f) == 128 && fflush(f) == 0 && fwrite(card[s] + 128, 1, 0x20000 - 128, f) == 0x20000 - 128 &&
+                     fflush(f) == 0 && fseek(f, 0, SEEK_SET) == 0 && fwrite(card[s], 1, 128, f) == 128;
+        whole = fclose(f) == 0 && whole;
+        if (whole) whole = sd_swap(card_path[s], tmp, old);
+        sd_card_ends();
+        if (!whole) { LOGE("cannot write memory card %s: the file there stays", card_path[s]); continue; }
+#else
         FILE *f = fopen(tmp, "wb");
         if (!f) { LOGE("cannot write memory card %s", tmp); continue; }
         fwrite(card[s], 1, 0x20000, f);
         fclose(f);
         remove(card_path[s]);
         if (rename(tmp, card_path[s]) != 0) LOGE("cannot replace memory card %s", card_path[s]);
+#endif
         card_dirty[s] = false;
     }
 }

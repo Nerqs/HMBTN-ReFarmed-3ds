@@ -333,7 +333,7 @@ typedef struct {
     int  nowilddog;             /* the stray dog never comes to the farm at night (fixes.c) */
     int  eggmarks;              /* a badge with the egg's quality on its picture in the menus (marks.c) */
     int  outfitshop;            /* Anna sells outfits: the overalls in other colours (outfit.c) */
-    int  better3d;              /* 3DS: precise corners, perspective, depth test, 24-bit colour (3ds/gpu_pica.c) */
+    int  better3d;              /* 3DS: precise corners, perspective, depth test, 24-bit colour (3ds/c3d_renderer.c) */
     int  abswap;                /* 3DS: A does what Cross does and B what Circle does, not by position */
     int  giftback;              /* a gift worth no friendship is not taken (giftback.c) */
     int  soundboost;            /* 3DS: the sound louder, 1 = as the game makes it, up to 4 times (3ds/audio_3ds.c) */
@@ -364,6 +364,8 @@ typedef struct {
     int  fuzz_start;             /* testing: frame at which random input starts */
     int  state_test_at, state_test_frames;   /* testing: --savestate-test N:K (savestate.c) */
     int  load_state;                         /* testing: --loadstate N, slot N loaded at the first frame (savestate.c) */
+    int  fairrace;              /* the horse race: horses closer to each other, each with its form of the day (fixes.c) */
+    int  sharp;                 /* 3DS: the top screen's dots as drawn, not each the average of four (3ds/c3d_renderer.c) */
 } Config;
 enum { SCALING_SHARP_BILINEAR, SCALING_SHARP, SCALING_SMOOTH };   /* Config.scaling; 0 = default */
 extern Config g_cfg;

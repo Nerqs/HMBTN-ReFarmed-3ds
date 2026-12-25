@@ -49,6 +49,7 @@ static float rate = 1.0f;
 static void follow_speed(int queued) {
     float want = queued >= START - 1 || opt_soundfill ? 1.0f : 0.8f + 0.2f * (float)queued / (START - 1);
     if (queued > BLOCKS - 6) want = 1.02f;
+    want *= platform_pace();                        /* (the game at the screen's pace makes that much more) */
     rate += (want - rate) * 0.08f;
     ndspChnSetRate(0, 44100.0f * rate);
 }
@@ -63,13 +64,16 @@ int audio_queued(void) {
     return n * BLOCK + fill;
 }
 
+static volatile u32 flush_bad;                      /* the flushes that failed, and the last one's answer */
+static volatile Result flush_last;
 static void submit(void) {
-    DSP_FlushDataCache(wave[cur].data_pcm16, BLOCK * 4);
+    Result r = DSP_FlushDataCache(wave[cur].data_pcm16, BLOCK * 4);
+    if (R_FAILED(r)) { flush_last = r; flush_bad++; }
     ndspChnWaveBufAdd(0, &wave[cur]);
     cur = (cur + 1) % BLOCKS;
 }
 
-static bool rested;
+static bool rested, heard;                          /* heard: some sound has been played */
 void audio_pause(void) { rested = true; }
 
 /* A wait that runs at full speed (loading, the memory card, a scene skipped) makes more sound than there
@@ -124,13 +128,44 @@ void audio_push(const int16_t *stereo, int frames, bool hurried) {
             memcpy(keep, wave[cur].data_pcm16, sizeof keep);
             for (int i = 0; i < START; i++) { memset(wave[cur].data_pcm16, 0, BLOCK * 4); submit(); }
             memcpy(wave[cur].data_pcm16, keep, sizeof keep);
-            if (!rested) audio_gaps++;
+            if (!rested && heard) audio_gaps++;
             rested = false;
         }
+        if (!heard)                                 /* (the silence while the game starts can have no gap) */
+            for (int i = 0; i < BLOCK * 2 && !heard; i++) heard = wave[cur].data_pcm16[i] != 0;
         submit();
         if (hurried && !level) { rested = true; rate = 1.0f; ndspChnSetRate(0, 44100.0f); return; }      /* silent: the reserve is built anew after it */
         int queued = 0;
         for (int i = 0; i < BLOCKS; i++) queued += busy(i);
         follow_speed(queued);
     }
+}
+
+/* The sound chip's own account, in the log: once a minute, and after a state is loaded.  Twice the whole
+ * console's sound was left crackling after a load, with nothing wrong on the game's side: this tells whether
+ * the chip still makes its 204.6 frames a second and drops none. */
+static u64 told_at;
+static u32 told_frames, told_dropped;
+static int loaded_ago = -1;                         /* game frames since a load */
+static void tell(const char *when) {
+    u64 now = svcGetSystemTick();
+    u32 frames = ndspGetFrameCount(), dropped = ndspGetDroppedFrames();
+    double sec = (double)(now - told_at) / SYSCLOCK_ARM11;
+    if (frames < told_frames) told_frames = 0;      /* (back from HOME or sleep it counts from 0) */
+    if (told_at && sec > 0.05)
+        LOGI("sound chip, %s: %.1f frames a second, %lu dropped (%lu in all), %d samples queued, rate %.3f, gaps %lu, bad flushes %lu (%08lX)", when,
+             (double)(frames - told_frames) / sec, (unsigned long)(dropped - told_dropped), (unsigned long)dropped, audio_queued(), (double)rate,
+             (unsigned long)audio_gaps, (unsigned long)flush_bad, (unsigned long)flush_last);
+    told_at = now; told_frames = frames; told_dropped = dropped;
+}
+void audio_event(const char *what) { if (ok) tell(what); }
+void audio_loaded(void) { if (ok) { tell("up to the load"); loaded_ago = 0; } }
+void audio_frame(void) {                            /* once a game frame, from the game's thread */
+    if (!ok) return;
+    if (loaded_ago >= 0) {
+        loaded_ago++;
+        if (loaded_ago == 60) tell("1 s after the load");
+        else if (loaded_ago == 300) tell("5 s after the load");
+        else if (loaded_ago == 1200) { tell("20 s after the load"); loaded_ago = -1; }
+    } else if (!told_at || svcGetSystemTick() - told_at > 60ull * SYSCLOCK_ARM11) tell("the last minute");
 }

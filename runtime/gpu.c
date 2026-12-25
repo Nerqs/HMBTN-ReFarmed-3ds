@@ -36,6 +36,26 @@
 #include <time.h>
 #include <stdatomic.h>
 #include "workers.h"
+#ifdef __3DS__
+/* newlib's lrintf is a call that rounds through 2^23 by the FPSCR's rounding mode; the
+ * VFP's vcvtr rounds by that same mode, and saturates (NaN to 0) as lrintf's own (long) cast does
+ * past 2^31: the same integer for every float, in two instructions, inline (the worker's and the
+ * interpolation replay's polygons, a few per vertex). */
+static inline __attribute__((always_inline)) long hm_lrintf(float x)
+{
+    float t;
+    long r;
+    __asm__("vcvtr.s32.f32 %0, %1" : "=t"(t) : "t"(x));
+    __asm__("vmov %0, %1" : "=r"(r) : "t"(t));
+    return r;
+}
+#define lrintf hm_lrintf
+#endif
+#ifdef __3DS__
+#if !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+#include "gpu_queue.h"   /* the GPU worker: gpu_vram syncs with it (only this copy of the file) */
+#endif
+#endif
 /* Experiment: parallel-psx (vk/) draws the picture shown (renderer = vulkan); hooks in the GPU,
  * the second view's (gpu_view2.c) and the replay copies that redraw their in-between pictures
  * (gpu_replay.c, gpu_view2_replay1.c: GPU_VK_REPLAY; they don't draw on the CPU then) */
@@ -258,19 +278,56 @@ int (*g_view2_built)(void);
 #define ROUTE_BUILD(call) ((void)0)
 #endif
 typedef struct { uint32_t value; float x, y, w; int16_t cx, cy; float z; } PgxpWord;   /* z: sprite anchor depth */
+#if defined(__3DS__) && defined(GPU_REPLAY)
+static PgxpWord pgxp_mem[1];            /* (these copies read the frame record's: pgw, below; 12 MB each otherwise) */
+#define PGXP_AT(addr) (0u * (addr))
+#else
 static PgxpWord pgxp_mem[0x200000 / 4];
+#define PGXP_AT(addr) (((addr) & 0x1FFFFCu) >> 2)
+#endif
 static uint32_t cmd_addr[16];
+#if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+/* with the GPU worker (gpu_queue.c) the PGXP words of a command are the ones its words had when
+ * the game's core queued them (the ring carries them: gpu_pgxp_copy), not pgxp_mem when the worker
+ * gets to them, which the game's next build may have changed */
+static PgxpWord cmd_pw[16];
+const void *g_gp0_pw;                   /* the worker: the PGXP word queued with the next GP0 word */
+size_t gpu_pgxp_word_size(void) { return sizeof(PgxpWord); }
+void gpu_pgxp_copy(uint32_t addr, void *dst) { memcpy(dst, &pgxp_mem[(addr & 0x1FFFFCu) >> 2], sizeof(PgxpWord)); }
+const void *gpu_pgxp_base(void) { return pgxp_mem; }   /* gpu_queue.c copies a packet's words inline */
+static inline const PgxpWord *pgw(int k)
+{
+    return gpuw_on() ? &cmd_pw[k] : &pgxp_mem[(cmd_addr[k] & 0x1FFFFCu) >> 2];
+}
+#elif defined(__3DS__) && defined(GPU_REPLAY)
+/* the interpolation replay (gpu_replay_run, the presentation thread) reads a command's
+ * PGXP words where the record holds them, as the worker reads cmd_pw, instead of copying each of
+ * them into this copy's 12 MB pgxp_mem first and reading it back from there: the words it reads
+ * are the command's own vertex words (pgxp_words), the ones it copied, at addresses of their own
+ * (the command's words in RAM) -- the same word either way. */
+static const PgxpWord *rp_pw;           /* the record's PGXP words of the command being replayed */
+static inline const PgxpWord *pgw(int k)
+{
+    return &rp_pw[k];
+}
+#else
+static inline const PgxpWord *pgw(int k)
+{
+    return &pgxp_mem[(cmd_addr[k] & 0x1FFFFCu) >> 2];
+}
+#endif
 
 void gpu_pgxp_store(uint32_t addr, uint32_t value, int ok, float x, float y, float w)
 {
     ROUTE_BUILD(gpu_pgxp_store(addr, value, ok, x, y, w));
-    uint32_t i = (addr & 0x1FFFFCu) >> 2;
+    uint32_t i = PGXP_AT(addr);
     pgxp_mem[i].value = value;
     pgxp_mem[i].x = x;
     pgxp_mem[i].y = y;
     pgxp_mem[i].w = ok ? w : 0.0f;
 }
 
+#ifndef GPU_REPLAY
 static int pgxp_lookup(uint32_t addr, uint32_t value, float *x, float *y, float *w)
 {
     uint32_t i = (addr & 0x1FFFFCu) >> 2;
@@ -279,6 +336,19 @@ static int pgxp_lookup(uint32_t addr, uint32_t value, float *x, float *y, float 
     *x = pgxp_mem[i].x;
     *y = pgxp_mem[i].y;
     *w = pgxp_mem[i].w;
+    return 1;
+}
+#endif
+
+/* the same for word k of the command being run (cmd_addr / pgw) */
+static int pgxp_lookup_k(int k, uint32_t value, float *x, float *y, float *w)
+{
+    const PgxpWord *t = pgw(k);
+    if (cmd_addr[k] == 0xFFFFFFFFu || t->w <= 0.0f || t->value != value)
+        return 0;
+    *x = t->x;
+    *y = t->y;
+    *w = t->w;
     return 1;
 }
 
@@ -302,14 +372,19 @@ int g_smooth_shading;
 #define SM_COS 0.707f               /* 45 degrees: the crease angle (a 3D tool's auto smooth), one for every model too */
 typedef struct { float n[3]; uint32_t c; } SmFace;
 typedef struct { uint32_t k[4], gen; int n; SmFace f[SM_FACES]; } SmCorner;
-static SmCorner sm_tab[SM_SIZE];
-static uint32_t sm_gen, sm_used;
-static float sm_h = 1.0f, sm_ox, sm_oy;     /* the projection: H, OFX, OFY */
+/* a list's table, as gpu_smooth_scan made it: the scan fills sm_b, the polygons read sm_c
+ * (the same table; with the GPU worker, the scan runs on the game's core as the list is queued,
+ * into one of two tables, and the worker takes it up at the list: gpu_smooth_use) */
+typedef struct { SmCorner tab[SM_SIZE]; uint32_t gen, used; float h, ox, oy; } SmTable;
+static SmTable sm_t0;                   /* zero (bss); the scan sets h before a polygon reads it */
+static SmTable *sm_tabs[2] = { &sm_t0, NULL };
+static SmTable *sm_b = &sm_t0, *sm_c = &sm_t0;
 
 /* the corners of a polygon command (w: its words, a: their RAM addresses) that takes part: keys
  * k (x, y, depth, page and CLUT), the word index of each corner's colour (ci) and its position
  * (xi), its normal in view space (nrm; 0 when it has no area) */
-static int sm_corners(const uint32_t *w, const uint32_t *a, uint32_t k[4][4], int *ci, int *xi, float *nrm)
+static int sm_corners(const SmTable *T, const uint32_t *w, const uint32_t *a, uint32_t k[4][4], int *ci, int *xi,
+                      float *nrm)
 {
     uint32_t op = w[0] >> 24, mat = 0;
     int gouraud = (op >> 4) & 1, nv = (op & 8) ? 4 : 3, i, idx = 0;
@@ -325,13 +400,13 @@ static int sm_corners(const uint32_t *w, const uint32_t *a, uint32_t k[4][4], in
         else if (i == 1)
             mat |= (w[idx] >> 16 & 0x1FFu) << 16;     /* page and depth */
         idx++;
-        if (!pgxp_lookup(a[xi[i]], w[xi[i]], &x, &y, &d))
+        if (!(a == cmd_addr ? pgxp_lookup_k(xi[i], w[xi[i]], &x, &y, &d) : pgxp_lookup(a[xi[i]], w[xi[i]], &x, &y, &d)))
             return 0;
         memcpy(&k[i][0], &x, 4);
         memcpy(&k[i][1], &y, 4);
         memcpy(&k[i][2], &d, 4);
-        v[i][0] = (x - sm_ox) * d / sm_h;   /* ponytail: widescreen's wider x left in; it bends the angles a little */
-        v[i][1] = (y - sm_oy) * d / sm_h;
+        v[i][0] = (x - T->ox) * d / T->h;   /* ponytail: widescreen's wider x left in; it bends the angles a little */
+        v[i][1] = (y - T->oy) * d / T->h;
         v[i][2] = d;
     }
     for (i = 0; i < 3; i++) {
@@ -349,17 +424,17 @@ static int sm_corners(const uint32_t *w, const uint32_t *a, uint32_t k[4][4], in
     return nv;
 }
 
-static SmCorner *sm_find(const uint32_t *k, int add)
+static SmCorner *sm_find(SmTable *T, const uint32_t *k, int add)
 {
     uint32_t h = (k[0] * 0x9E3779B1u) ^ (k[1] * 0x85EBCA77u) ^ (k[2] * 0xC2B2AE3Du) ^ (k[3] * 0x27D4EB2Fu);
     for (h ^= h >> 15;; h++) {
-        SmCorner *e = &sm_tab[h & (SM_SIZE - 1)];
-        if (e->gen != sm_gen) {
-            if (!add || sm_used >= SM_SIZE * 3 / 4)
+        SmCorner *e = &T->tab[h & (SM_SIZE - 1)];
+        if (e->gen != T->gen) {
+            if (!add || T->used >= SM_SIZE * 3 / 4)
                 return NULL;
-            sm_used++;
+            T->used++;
             memcpy(e->k, k, sizeof e->k);
-            e->gen = sm_gen;
+            e->gen = T->gen;
             e->n = 0;
             return e;
         }
@@ -371,12 +446,13 @@ static SmCorner *sm_find(const uint32_t *k, int add)
 void gpu_smooth_scan(uint32_t addr, const uint8_t *ram, uint32_t h, int32_t ofx, int32_t ofy)
 {
     int guard = 0;
-    if (++sm_gen == 0)              /* every entry is stale again */
-        memset(sm_tab, 0, sizeof sm_tab), sm_gen = 1;
-    sm_used = 0;
-    sm_h = h ? (float)h : 1.0f;
-    sm_ox = (float)ofx / 65536.0f;
-    sm_oy = (float)ofy / 65536.0f;
+    SmTable *T = sm_b;
+    if (++T->gen == 0)              /* every entry is stale again */
+        memset(T->tab, 0, sizeof T->tab), T->gen = 1;
+    T->used = 0;
+    T->h = h ? (float)h : 1.0f;
+    T->ox = (float)ofx / 65536.0f;
+    T->oy = (float)ofy / 65536.0f;
     for (;;) {
         uint32_t hdr, cnt, k = 0;
         memcpy(&hdr, ram + (addr & 0x1FFFFC), 4);
@@ -394,9 +470,9 @@ void gpu_smooth_scan(uint32_t addr, const uint8_t *ram, uint32_t h, int32_t ofx,
                 a[i] = (addr + 4 + (k + (uint32_t)i) * 4) & 0x1FFFFC;
                 memcpy(&w[i], ram + a[i], 4);
             }
-            nv = sm_corners(w, a, key, ci, xi, nrm);
+            nv = sm_corners(T, w, a, key, ci, xi, nrm);
             for (i = 0; i < nv; i++) {
-                SmCorner *e = sm_find(key[i], 1);
+                SmCorner *e = sm_find(T, key[i], 1);
                 if (e && e->n < SM_FACES) {
                     memcpy(e->f[e->n].n, nrm, sizeof nrm);
                     e->f[e->n++].c = w[ci[i]] & 0xFFFFFFu;
@@ -418,10 +494,10 @@ static const uint32_t *sm_poly(const uint32_t *p)
     uint32_t key[4][4], col[4], na[12], op = p[0] >> 24;
     int ci[4], xi[4], nv, i, j, ch, changed = 0, o = 0;
     float nrm[3];
-    if (!sm_used || !(nv = sm_corners(p, cmd_addr, key, ci, xi, nrm)))
+    if (!sm_c->used || !(nv = sm_corners(sm_c, p, cmd_addr, key, ci, xi, nrm)))
         return p;
     for (i = 0; i < nv; i++) {
-        const SmCorner *e = sm_find(key[i], 0);
+        const SmCorner *e = sm_find(sm_c, key[i], 0);
         uint32_t sum[3] = { 0, 0, 0 }, n = 0, c = 0;
         int lo[3] = { 255, 255, 255 }, hi[3] = { 0, 0, 0 };
         col[i] = p[ci[i]] & 0xFFFFFFu;
@@ -446,17 +522,50 @@ static const uint32_t *sm_poly(const uint32_t *p)
     }
     if (!changed)
         return p;
+#if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+    PgxpWord npw[12];
+    memset(npw, 0, sizeof npw);
+#define SM_PW(dst, src) (npw[dst] = cmd_pw[src])
+#else
+#define SM_PW(dst, src) ((void)0)
+#endif
     for (i = 0; i < nv; i++) {      /* colour, position, texture coordinate */
         out[o] = col[i] | (i == 0 ? (op | 0x10u) << 24 : 0);
+        if (i == 0) SM_PW(o, 0);
         na[o++] = i == 0 ? cmd_addr[0] : 0xFFFFFFFFu;
         out[o] = p[xi[i]];
+        SM_PW(o, xi[i]);
         na[o++] = cmd_addr[xi[i]];
         out[o] = p[xi[i] + 1];
+        SM_PW(o, xi[i] + 1);
         na[o++] = cmd_addr[xi[i] + 1];
     }
     memcpy(cmd_addr, na, (size_t)o * sizeof *na);
+#if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+    memcpy(cmd_pw, npw, (size_t)o * sizeof *npw);
+#endif
+#undef SM_PW
     return out;
 }
+
+#if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+/* The scan into table t (the game's core), the polygons from table t (the worker) */
+int gpu_smooth_scan_into(int t, uint32_t addr, const uint8_t *ram, uint32_t h, int32_t ofx, int32_t ofy)
+{
+    if (!sm_tabs[t]) {
+        sm_tabs[t] = calloc(1, sizeof(SmTable));
+        if (!sm_tabs[t]) return 0;
+        sm_tabs[t]->h = 1.0f;
+    }
+    sm_b = sm_tabs[t];
+    gpu_smooth_scan(addr, ram, h, ofx, ofy);
+    return 1;
+}
+void gpu_smooth_use(int t)
+{
+    if (sm_tabs[t]) sm_c = sm_tabs[t];
+}
+#endif
 #endif
 
 /* Sprites at projected points: anchors of the current and previous frame (by whole-pixel
@@ -467,6 +576,23 @@ static const uint32_t *sm_poly(const uint32_t *p)
 typedef struct { float dx, dy, s, z; int16_t cx, cy; } SpriteMap;   /* z: the anchor's depth */
 static struct { int16_t x, y; SpriteMap m; uint32_t gen; } anchors[1024];
 static uint32_t anchor_gen = 1;
+#if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+#define GPUW_SPLIT 1
+/* with the GPU worker (gpu_queue.c) the commands run on another core, behind the game's. What
+ * the game's code builds (sprite anchors, tags, the camera) is timed by build_gen, the VBlank count
+ * as the game's core queues them (gpu_build_vblank, from the VBlank's wrap); anchor_gen is the
+ * one the commands are drawn in (gpu_vblank, on the worker). Without the worker both move on
+ * together, as the one count they were. */
+static uint32_t build_gen = 1;
+void gpu_build_vblank(void) { build_gen++; }
+#define BGEN build_gen
+int g_gpu_rec_dirty;        /* the player's anchor or the camera changed: gpu_queue.c queues them (gpu_rec_snap) */
+#define REC_DIRTY() (g_gpu_rec_dirty = 1)
+#else
+#define REC_DIRTY() ((void)0)
+#define GPUW_SPLIT 0
+#define BGEN anchor_gen
+#endif
 static SpriteMap sprite_map;
 /* Depth scaling reference: the camera's distance to the player's level (the depth where the
  * projection centre's ray meets it), measured while the camera follows the player (the player's
@@ -507,7 +633,7 @@ static void anchor_set(int x, int y, const SpriteMap *m)
     anchors[i].x = (int16_t)x;
     anchors[i].y = (int16_t)y;
     anchors[i].m = *m;
-    anchors[i].gen = anchor_gen;
+    anchors[i].gen = BGEN;
 }
 
 void gpu_sprite_anchor(int x, int y, float dx, float dy, float s, float z, int player)
@@ -515,16 +641,17 @@ void gpu_sprite_anchor(int x, int y, float dx, float dy, float s, float z, int p
     ROUTE_BUILD(gpu_sprite_anchor(x, y, dx, dy, s, z, player));
     SpriteMap m = { dx, dy, s, z, (int16_t)x, (int16_t)y };
     if (player == 3) {                  /* the second farmer: only for what it holds */
-        if (farmer2_gen != anchor_gen || z * s < farmer2_zc) {
+        if (farmer2_gen != BGEN || z * s < farmer2_zc) {
             farmer2_map = m;
             farmer2_zc = z * s;
-            farmer2_gen = anchor_gen;
+            farmer2_gen = BGEN;
         }
     } else if (player) {
-        if (player_gen != anchor_gen || z * s < player_zc) {    /* the player, not its shadow */
+        if (player_gen != BGEN || z * s < player_zc) {    /* the player, not its shadow */
             player_map = m;
             player_zc = z * s;
-            player_gen = anchor_gen;
+            player_gen = BGEN;
+            REC_DIRTY();
         }
         if (player == 2)
             ref_z = ref_z > 0.0f ? ref_z + (z * s - ref_z) * 0.125f : z * s;
@@ -557,7 +684,7 @@ void gpu_sprite_begin(int x, int y)
     ROUTE_BUILD(gpu_sprite_begin(x, y));
     for (int d = 0; d <= (g_above_call ? 64 : 0); d++) {
         uint32_t i = anchor_slot(x, y + d);
-        if (anchors[i].gen + 1 >= anchor_gen && anchors[i].x == x && anchors[i].y == y + d) {
+        if (anchors[i].gen + 1 >= BGEN && anchors[i].x == x && anchors[i].y == y + d) {
             g_sprite_on = 1;
             begin_map(&anchors[i].m);
             return;
@@ -574,11 +701,11 @@ void gpu_held_begin(int on)
 {
     ROUTE_BUILD(gpu_held_begin(on));
     if (on == 2) {
-        g_sprite_on = farmer2_gen + 1 >= anchor_gen;
+        g_sprite_on = farmer2_gen + 1 >= BGEN;
         begin_map(&farmer2_map);
         return;
     }
-    g_sprite_on = on && player_gen + 1 >= anchor_gen;
+    g_sprite_on = on && player_gen + 1 >= BGEN;
     begin_map(&player_map);
 }
 
@@ -626,7 +753,7 @@ void gpu_sprite_alias(int ax, int ay, int bx, int by)
 {
     ROUTE_BUILD(gpu_sprite_alias(ax, ay, bx, by));
     uint32_t i = anchor_slot(ax, ay);
-    if ((ax == bx && ay == by) || anchors[i].gen + 1 < anchor_gen || anchors[i].x != ax || anchors[i].y != ay)
+    if ((ax == bx && ay == by) || anchors[i].gen + 1 < BGEN || anchors[i].x != ax || anchors[i].y != ay)
         return;
     anchor_set(bx, by, &anchors[i].m);
 }
@@ -634,7 +761,7 @@ void gpu_sprite_alias(int ax, int ay, int bx, int by)
 void gpu_sprite_tag(uint32_t addr, uint32_t value)
 {
     ROUTE_BUILD(gpu_sprite_tag(addr, value));
-    uint32_t i = (addr & 0x1FFFFCu) >> 2;
+    uint32_t i = PGXP_AT(addr);
     if (!g_sprite_on) {                     /* built without a known anchor: drop an old sprite tag */
         if (pgxp_mem[i].w < 0.0f)
             pgxp_mem[i].w = 0.0f;
@@ -1225,12 +1352,20 @@ static int vk_under;
 static VkRep vk_rep;              /* its texture pack image (vk_has_rep) */
 static int vk_has_rep;
 
+#ifdef __3DS__
+static int vk_player(const PgxpWord *t);    /* it stands at the player's anchor */
+#endif
 static void vk_sprite(const PgxpWord *t, float sx, float sy, int32_t x, int32_t y, int32_t clip0, int32_t clip1)
 {
     if (vk_nxf >= 0 && vk_nxf < 16)
         vk_xf[vk_nxf++] = (VkXform){ (float)sprite_cx(t), (float)(t->cy + S.offs_y), t->x, t->y, sx, sy, x, y,
                                      clip0, clip1, g_depth_margin > 0.0 && t->z > 0.0f && !IS_HUD(t->cx) &&
-                                     t->cx != MENU_CX ? t->z : 0.0f };
+                                     t->cx != MENU_CX ? t->z : 0.0f, 0.0f };
+#ifdef __3DS__
+    /* how it moves in an in-between picture (interp_tag): with the player, or as its anchor does */
+    if (vk_nxf > 0 && !IS_HUD(t->cx) && t->cx != MENU_CX)
+        vk_xf[vk_nxf - 1].mz = vk_player(t) ? -1.0f : t->z > 0.0f ? t->z : 0.0f;
+#endif
 }
 #endif
 
@@ -2764,6 +2899,12 @@ static const TexImage *texpack_box(int32_t u0, int32_t v0, int32_t w, int32_t h)
     uint32_t ncl = S.tex_mode == 0 ? 16u : S.tex_mode == 1 ? 256u : 0u;
     int g = -1;
     box_glyph = -1;
+#ifdef __3DS__
+    /* Skip hashing tiny sprites (8x12 font glyphs, cursors, particles) on 3DS ARM11 when
+     * button prompts & texture dumping are off (HD portraits are >= 48x48). */
+    if (!g_btnstyle && !g_texdump && (w < 32 || h < 32))
+        return NULL;
+#endif
     if (S.tw_and_u != 0xFFu || S.tw_or_u || S.tw_and_v != 0xFFu || S.tw_or_v || w < 1 || h < 1 || w > 256 || h > 256)
         return NULL;
     /* the GPU's own VRAM and CLUT (not a band worker's), and nothing to dump */
@@ -3028,7 +3169,7 @@ static int poly_3d(const uint32_t *p, const int *xyi, int nv)
     float x, y, w;
     int i;
     for (i = 0; i < nv; i++)
-        if (!g_pgxp || !pgxp_lookup(cmd_addr[xyi[i]], p[xyi[i]], &x, &y, &w) || w <= 0.0f)
+        if (!g_pgxp || !pgxp_lookup_k(xyi[i], p[xyi[i]], &x, &y, &w) || w <= 0.0f)
             return 0;
     return 1;
 }
@@ -3039,7 +3180,7 @@ static int poly_flat(const uint32_t *p, const int *xyi, int nv)
     float x, y, w;
     int i;
     for (i = 0; i < nv; i++)
-        if (!g_pgxp || pgxp_lookup(cmd_addr[xyi[i]], p[xyi[i]], &x, &y, &w))
+        if (!g_pgxp || pgxp_lookup_k(xyi[i], p[xyi[i]], &x, &y, &w))
             return 0;
     return 1;
 }
@@ -3093,8 +3234,62 @@ static void edge_wide(const PolyCtx *c, const TriVtx *v, const TriVtx *nat)
     }
 }
 
+#if defined(__3DS__) && VK_MAIN && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+#define POLY_QUICK 1
+/* cmd_polygon for the 3DS's renderer, which draws from the command itself: only the moves of its tags and
+ * where the GTE put its corners are left to find. 0: a rare one (a menu's picture, flat after the HUD),
+ * nothing done yet. */
+static int poly_quick(const uint32_t *p)
+{
+    const uint32_t op = p[0] >> 24;
+    const int tex = (op >> 2) & 1, nv = op & 0x08 ? 4 : 3, step = 1 + tex + (int)((op >> 4) & 1);
+    const PgxpWord *st = NULL;
+    int i, k;
+
+    if (!g_sprite_tags)
+        return 0;
+    {
+        const PgxpWord *t0 = pgw(1);
+        int same = t0->w < 0.0f;
+        for (i = 0, k = 1; i < nv && same; i++, k += step) {
+            const PgxpWord *t = pgw(k);
+            same = cmd_addr[k] != 0xFFFFFFFFu && t->w < 0.0f && t->value == p[k] && t->x == t0->x &&
+                   t->y == t0->y && t->w == t0->w && t->cx == t0->cx && t->cy == t0->cy;
+        }
+        if (same)
+            st = t0;
+        if (st && st->cx == MENU_CX)
+            return 0;
+        if (hud_after && !st && hud_sx() != 1.0f)
+            return 0;
+    }
+    buf_drawn[draw_buf()] = anchor_gen;
+    if (tex)
+        set_texpage(p[2 + step] >> 16, 0);
+    if (st && IS_HUD(st->cx) && hud_sx() != 1.0f)
+        hud_after = 1;
+    if (g_pgxp)
+        for (i = 0, k = 1; i < nv; i++, k += step)
+            if (!pgxp_lookup_k(k, p[k], &vk_prec[i][0], &vk_prec[i][1], &vk_prec[i][2]))
+                vk_prec[i][2] = 0.0f;
+    vk_has_prec = g_pgxp;
+    vk_under = 0;
+    vk_edge = 0;
+    if (st)
+        vk_sprite(st, sprite_sx(st), sprite_sy(st), 0, 0, 0, 0);
+    return 1;
+}
+#else
+#define POLY_QUICK 0
+#endif
+
 static void cmd_polygon(const uint32_t *p)
 {
+#if POLY_QUICK
+    if (g_vk && g_vk_cpu_off && !replaying && !g_pgxp_cracks &&
+        !(g_texpack || g_texdump || g_btnstyle || g_texpack3d || g_texdump3d) && poly_quick(p))
+        return;
+#endif
     uint32_t op = p[0] >> 24;
     buf_drawn[draw_buf()] = anchor_gen;
     int gouraud = (op >> 4) & 1;
@@ -3138,7 +3333,14 @@ static void cmd_polygon(const uint32_t *p)
 
     if (tex) {
         set_texpage(tpage, 0);
-        clut_update(clut);
+#if defined(__3DS__)
+        /* S.clut feeds the CPU rasterizer's texel fetches (off on this port: g_vk_cpu_off) and
+         * the texture packs' extractions (texpack_box, texpack_poly3d); with no packs on, nothing
+         * here reads it -- the copy of its 16..256 entries per polygon (whenever the CLUT key
+         * changes) was for nobody */
+        if (g_texpack || g_texdump || g_btnstyle || g_texpack3d || g_texdump3d)
+#endif
+            clut_update(clut);
     }
 
     c.gouraud = gouraud;
@@ -3182,10 +3384,10 @@ static void cmd_polygon(const uint32_t *p)
         PgxpWord stmp;
         int edge = 0, rep3 = 0;
         if (g_sprite_tags) {    /* a 2D sprite quad built at a projected point: every corner tagged alike */
-            const PgxpWord *t0 = &pgxp_mem[(cmd_addr[xyi[0]] & 0x1FFFFCu) >> 2];
+            const PgxpWord *t0 = pgw(xyi[0]);
             int same = 1;
             for (i = 0; i < nv && same; i++) {
-                const PgxpWord *t = &pgxp_mem[(cmd_addr[xyi[i]] & 0x1FFFFCu) >> 2];
+                const PgxpWord *t = pgw(xyi[i]);
                 same = cmd_addr[xyi[i]] != 0xFFFFFFFFu && t->w < 0.0f && t->value == p[xyi[i]] && t->x == t0->x &&
                        t->y == t0->y && t->w == t0->w && t->cx == t0->cx && t->cy == t0->cy;
             }
@@ -3206,7 +3408,7 @@ static void cmd_polygon(const uint32_t *p)
                 int flat = 1;
                 for (i = 0; i < nv && flat; i++) {
                     float fx, fy, fw;
-                    flat = !(g_pgxp && pgxp_lookup(cmd_addr[xyi[i]], p[xyi[i]], &fx, &fy, &fw));
+                    flat = !(g_pgxp && pgxp_lookup_k(xyi[i], p[xyi[i]], &fx, &fy, &fw));
                     x0 = v[i].x < x0 ? v[i].x : x0;
                     x1 = v[i].x > x1 ? v[i].x : x1;
                 }
@@ -3229,7 +3431,7 @@ static void cmd_polygon(const uint32_t *p)
                 vk_nat[i][0] = v[i].x;      /* and the console's corner (moved as far, rounded) */
                 vk_nat[i][1] = v[i].y;
                 f[2] = 0.0f;
-                if (!g_pgxp || !pgxp_lookup(cmd_addr[xyi[i]], p[xyi[i]], &f[0], &f[1], &f[2]))
+                if (!g_pgxp || !pgxp_lookup_k(xyi[i], p[xyi[i]], &f[0], &f[1], &f[2]))
                     continue;
                 ox = f[0];
                 oy = f[1];
@@ -3239,8 +3441,15 @@ static void cmd_polygon(const uint32_t *p)
                     vk_nat[i][1] += (int32_t)lrintf(f[1] - oy);
                 }
                 precise = 1;
+#if defined(__3DS__)
+                /* moved only feeds vk_under (the crack fix's under), and the 3DS renderer ignores
+                 * that pointer (vkr_gp0's (void)under): the test is dead on this port -- two
+                 * lrintf per vertex, every polygon, on the core that pays for it. (The interp_point
+                 * above stays: it moves vk_prec, the positions the replay draws at.) */
+#else
                 moved |= vk_nat[i][0] * TH.n != (int32_t)lrintf((f[0] + (float)S.offs_x) * (float)TH.n) ||
                          vk_nat[i][1] * TH.n != (int32_t)lrintf((f[1] + (float)S.offs_y) * (float)TH.n);
+#endif
             }
             vk_has_prec = g_pgxp;
             /* the crack fix: drawn once more at the console's corners where the screen clear shows */
@@ -3265,7 +3474,7 @@ static void cmd_polygon(const uint32_t *p)
         for (i = 0; i < nv; i++) {
             float fx, fy, fw;
             u[i] = v[i];
-            if (g_pgxp && pgxp_lookup(cmd_addr[xyi[i]], p[xyi[i]], &fx, &fy, &fw)) {
+            if (g_pgxp && pgxp_lookup_k(xyi[i], p[xyi[i]], &fx, &fy, &fw)) {
                 if (replaying) {
                     float ox = fx, oy = fy;
                     interp_point(&fx, &fy, &fw);
@@ -3442,7 +3651,7 @@ static void cmd_line(const uint32_t *p)
     }
 
     if ((TH.buf || VK_TAGS) && g_sprite_ws != 1.0f) {   /* a HUD line (window border), or a line after the HUD */
-        const PgxpWord *t = cmd_addr[1] != 0xFFFFFFFFu ? &pgxp_mem[(cmd_addr[1] & 0x1FFFFCu) >> 2] : NULL;
+        const PgxpWord *t = cmd_addr[1] != 0xFFFFFFFFu ? pgw(1) : NULL;
         int tagged = t && t->w < 0.0f && t->value == p[1];
         if (tagged && IS_HUD(t->cx) && hud_sx() != 1.0f)
             hud_after = 1;
@@ -4003,7 +4212,10 @@ static void cmd_rect(const uint32_t *p)
         uint32_t uv = p[idx++];
         u = uv & 0xFFu;
         v = (uv >> 8) & 0xFFu;
-        clut_update(uv >> 16);
+#if defined(__3DS__)
+        if (g_texpack || g_texdump || g_btnstyle || g_texpack3d || g_texdump3d)   /* see cmd_polygon */
+#endif
+            clut_update(uv >> 16);
     }
 
     switch (size) {
@@ -4028,7 +4240,7 @@ static void cmd_rect(const uint32_t *p)
     float sx = 1.0f, sy = 1.0f;
     int32_t period = 0;
     if ((TH.buf || VK_TAGS) && g_sprite_tags) {      /* sprite built at a projected point, or HUD */
-        t = cmd_addr[1] != 0xFFFFFFFFu ? &pgxp_mem[(cmd_addr[1] & 0x1FFFFCu) >> 2] : NULL;
+        t = cmd_addr[1] != 0xFFFFFFFFu ? pgw(1) : NULL;
         if (t && !(t->w < 0.0f && t->value == p[1]))
             t = NULL;
         if (t && t->cx == MENU_CX) {        /* a menu's or the title's background tile: bg_wide */
@@ -4122,6 +4334,14 @@ static void cmd_rect(const uint32_t *p)
 /* VRAM commands                                                            */
 /* ======================================================================= */
 
+/* the 3DS's renderer takes a picture's textures from VRAM late: it is told before they change */
+#if defined(__3DS__) && VK_MAIN
+void c3d_before_write(int x, int y, int w, int h);
+#define BEFORE_WRITE(x, y, w, h) do { if (g_vk && !replaying) c3d_before_write((int)(x), (int)(y), (int)(w), (int)(h)); } while (0)
+#else
+#define BEFORE_WRITE(x, y, w, h) ((void)0)
+#endif
+
 static void cmd_fill(const uint32_t *p)
 {
     uint32_t c = p[0];
@@ -4140,8 +4360,18 @@ static void cmd_fill(const uint32_t *p)
         if (line_skip(dy) || dy < band_y0 || dy >= band_y1)
             continue;
         row = &TN.buf[dy << 10];
-        for (x = 0; x < w; x++)
-            row[(x0 + x) & 1023] = val;
+        if (x0 + w <= 1024 && !((uintptr_t)row & 3)) {   /* no wrap (x0, w multiples of 16): two pixels a store */
+            typedef uint32_t __attribute__((may_alias)) u32a;
+            u32a *r32 = (u32a *)(row + x0);
+            const uint32_t v2 = (uint32_t)val | (uint32_t)val << 16;
+            for (x = 0; x < w; x += 16, r32 += 8) {
+                r32[0] = v2; r32[1] = v2; r32[2] = v2; r32[3] = v2;
+                r32[4] = v2; r32[5] = v2; r32[6] = v2; r32[7] = v2;
+            }
+        } else {
+            for (x = 0; x < w; x++)
+                row[(x0 + x) & 1023] = val;
+        }
         if (TH.buf) {
             int32_t n = TH.n, i, j;
             for (j = 0; j < n; j++) {
@@ -4235,6 +4465,24 @@ static const struct {
         0x8D10, 0x9551, 0xA1B4 },
       1u << 3 | 1u << 6 },
 };
+
+#if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+/* the same fix on a copy of VRAM (gpu_queue.c's shadow of the image loads) */
+void gpu_art_fix_buf(uint16_t *v, int32_t x0, int32_t y0, int32_t w, int32_t h)
+{
+    for (int32_t y = y0; y < y0 + h; y++)
+        for (int32_t x = (x0 + 15) & ~15; x + 16 <= x0 + w && x + 16 <= 1024; x += 16) {
+            uint16_t *p = &v[(uint32_t)(y & 511) << 10 | (uint32_t)x];
+            for (size_t k = 0; k < sizeof art_fixes / sizeof *art_fixes; k++) {
+                if (memcmp(p, art_fixes[k].pal, sizeof art_fixes[k].pal))
+                    continue;
+                for (int i = 0; i < 16; i++)
+                    if (art_fixes[k].clear >> i & 1)
+                        p[i] = 0;
+            }
+        }
+}
+#endif
 
 static void art_fix(int32_t x0, int32_t y0, int32_t w, int32_t h)
 {
@@ -4388,8 +4636,11 @@ static void gp0_execute(const uint32_t *p)
     case 0:
         if (op == 0x01)
             clut_invalidate();
-        else if (op == 0x02)
+        else if (op == 0x02) {
+            if ((p[1] & 0x3F0u) >= 640u)        /* (left of it are the pictures: nothing draws from them) */
+                BEFORE_WRITE(p[1] & 0x3F0u, p[1] >> 16 & 0x1FFu, ((p[2] & 0x3FFu) + 0xFu) & ~0xFu, p[2] >> 16 & 0x1FFu);
             cmd_fill(p);
+        }
         else if (op == 0x1F)
             S.irq = 1;
         break;
@@ -4403,6 +4654,9 @@ static void gp0_execute(const uint32_t *p)
         cmd_rect(p);
         break;
     case 4:
+        if (((p[1] ^ p[2]) & 0x01FF03FFu) || S.mask_set)        /* (onto itself: only a wait) */
+            BEFORE_WRITE(p[2] & 0x3FFu, p[2] >> 16 & 0x1FFu, p[3] & 0x3FFu ? p[3] & 0x3FFu : 0x400u,
+                         p[3] >> 16 & 0x1FFu ? p[3] >> 16 & 0x1FFu : 0x200u);
         cmd_copy(p);
         break;
     case 5:
@@ -4418,6 +4672,7 @@ static void gp0_execute(const uint32_t *p)
         S.wr_cx = S.wr_x;
         S.wr_cy = S.wr_y;
         S.gp0_state = GP0_STATE_VRAM_WRITE;
+        BEFORE_WRITE(S.wr_x, S.wr_y, S.wr_w, S.wr_h);
         up3_nkeep = 0;
         up3_keep_on = 1;
         vg_mark(S.wr_x, S.wr_y, S.wr_w, S.wr_h);
@@ -4459,18 +4714,40 @@ static void gp0_execute(const uint32_t *p)
 /* Frame records: the drawing commands of the last frame drawn into each buffer (top or bottom of
  * VRAM) with the RAM address and PGXP word of each command word, the GPU state when it began, its
  * camera (world to view: r, t; projection: h, ofx, ofy) and the player's anchor in it. */
+#ifdef __3DS__
+#include <3ds.h>
+#include "port.h"                   /* port_closing: the program ends, no wait may hold it */
+#endif
+#ifdef __3DS__
+#define FR_WORDS 1                  /* nothing is redrawn from the words (c3d_mid_set): only the cameras are kept */
+#define JOB_WORDS 1                 /* the job has no copy of the words nor of VRAM: the record is lent, and the chip draws */
+#define JOB_VRAM 1
+#else
 #define FR_WORDS (1 << 18)
+#define JOB_WORDS FR_WORDS
+#define JOB_VRAM (VRAM_W * VRAM_H)
+#endif
+#define FR_CUT 512
+#define FR_CUTS 48
 #define STATE_OFS offsetof(GpuState, cmd)
 typedef struct { float r[9], t[3], h, ofx, ofy; uint32_t gen; } Camera;
 typedef struct {
     uint32_t gen, last;             /* gens of its first and last command */
     int n, full, player;
     Camera cam;
-    float px, py;                   /* the player's anchor on screen */
+    float px, py, pz;               /* the player's anchor on screen, and its depth */
     int16_t pcx, pcy;
     uint8_t state[sizeof(GpuState) - STATE_OFS];
     uint32_t w[FR_WORDS], a[FR_WORDS];
     PgxpWord pw[FR_WORDS];
+    _Atomic int lent;               /* the replay reads its words (gpu_interp_prepare) */
+#ifdef __3DS__
+    /* places the replay may start from, one every FR_CUT words or so: cut_n[i] words in, the
+     * GPU state there. Only before the frame's first HUD primitive (hud: hud_after was set), so
+     * hud_after is 0 there too, as it is at the frame's start. */
+    int hud, ncut, cut_n[FR_CUTS];
+    uint8_t cut_state[FR_CUTS][sizeof(GpuState) - STATE_OFS];
+#endif
 } FrameRec;
 
 /* A redraw for the worker thread, which has a GPU of its own (gpu_replay.c compiles this file a
@@ -4480,10 +4757,10 @@ typedef struct {
  * are first copied from src. */
 typedef struct {
     int n;
-    uint32_t w[FR_WORDS], a[FR_WORDS];
-    PgxpWord pw[FR_WORDS];
+    uint32_t w[JOB_WORDS], a[JOB_WORDS];
+    PgxpWord pw[JOB_WORDS];
     uint8_t state[sizeof(GpuState) - STATE_OFS];
-    uint16_t vram[VRAM_W * VRAM_H];
+    uint16_t vram[JOB_VRAM];
     float m[9], k[3], h, ofx, ofy, ws, pdx, pdy;
     int16_t pcx, pcy;
     int pgxp, persp, depth, scene3d, log;
@@ -4494,7 +4771,57 @@ typedef struct {
     uint32_t y0, y1;
     int32_t band[INTERP_WORKERS + 1];   /* worker k draws VRAM rows band[k] .. band[k + 1] */
     Up3Set up3;
+    /* what the replay reads -- w, a, pw above (a copy), or on the 3DS the frame record's own
+     * arrays (lent: no 290 KB copy on the game's core; see frame_record) */
+    const uint32_t *wp, *ap;
+    const PgxpWord *pwp;
+    _Atomic int *lent;
+#ifdef __3DS__
+    int cut;                        /* the second half starts here (0: not split) */
+    uint8_t cut_state[sizeof(GpuState) - STATE_OFS];
+#endif
 } InterpJob;
+
+/* the words of a command whose PGXP word anything reads -- its corners' positions: a
+ * polygon's, a line's two, a rectangle's (cmd_polygon, cmd_line, cmd_rect look up only those, at
+ * the command's own addresses). frame_record keeps the PGXP words of those only, and the replay
+ * puts back only those: every PGXP word a redraw reads was put back just before. */
+static inline uint32_t pgxp_words(uint32_t op)
+{
+    switch (op >> 5) {
+    case 1: {
+        const int gouraud = (op >> 4) & 1, nv = (op & 8) ? 4 : 3, tex = (op >> 2) & 1;
+        uint32_t m = 0;
+        int i, idx = 0;
+        for (i = 0; i < nv; i++) {
+            if (i == 0 || gouraud)
+                idx++;
+            m |= 1u << idx++;
+            if (tex)
+                idx++;
+        }
+        return m;
+    }
+    case 2:
+        return (op & 0x10) ? 0x0Au : 0x06u;
+    case 3:
+        return 0x02u;
+    default:
+        return 0;
+    }
+}
+
+#if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+/* pgxp_words of each GP0 op: the GPU worker's ring (gpu_queue.c) and the worker's own copy of a
+ * command (gp0_in) carry the PGXP words of those only, 24 bytes each */
+uint16_t gpu_pgxp_wmask[256];
+void gpu_pgxp_wmask_init(void)
+{
+    for (uint32_t op = 0; op < 256; op++)
+        gpu_pgxp_wmask[op] = (uint16_t)pgxp_words(op);
+}
+static uint32_t cmd_pwm;                /* the command being assembled: its mask, bit k: its word k */
+#endif
 
 #ifdef GPU_REPLAY
 static int replay_scene3d;
@@ -4503,11 +4830,27 @@ static int replay_scene(void)
     return replay_scene3d;
 }
 
+#ifdef __3DS__
+/* part 0: the whole of it; 1: up to the cut; 2: from the cut on, by the copy that ran part
+ * 1; 3: from the cut on, by another copy (the state there: the record's, see FrameRec) */
+void GPU_REPLAY_PART(const InterpJob *j, int part)
+{
+    const int32_t y0 = 0, y1 = 1024;
+    const uint8_t *state0 = part == 3 ? j->cut_state : j->state;
+    const uint32_t from = part >= 2 ? (uint32_t)j->cut : 0, to = part == 1 ? (uint32_t)j->cut : (uint32_t)j->n;
+#else
 void GPU_REPLAY_RUN(const InterpJob *j, int32_t y0, int32_t y1)
 {
-    clock_t t0 = clock();
+    const uint8_t *state0 = j->state;
+    const uint32_t from = 0, to = (uint32_t)j->n;
+#endif
+    clock_t t0 = clock(), t1 = t0;
     uint32_t y, k;
     int i, len;
+#ifdef __3DS__
+    if (part == 2)
+        goto words;
+#endif
     if (!dither_lut_ready)
         build_dither_lut();
     band_y0 = y0;
@@ -4522,11 +4865,13 @@ void GPU_REPLAY_RUN(const InterpJob *j, int32_t y0, int32_t y1)
         if (j->th.lo)
             memcpy(&j->th.lo[row], &j->src_lo[row], (size_t)1024 * (size_t)j->th.n * sizeof *j->th.lo);
     }
-    clock_t t1 = clock();
+    t1 = clock();
+#ifndef __3DS__
     memcpy(S.vram, j->vram, sizeof S.vram);
+#endif
     vg_all = ++vg_gen;
     up3_copy(&up3, &j->up3);
-    memcpy((uint8_t *)&S + STATE_OFS, j->state, sizeof j->state);
+    memcpy((uint8_t *)&S + STATE_OFS, state0, sizeof j->state);
     if (S.clip_y0 < band_y0)
         S.clip_y0 = band_y0;
     if (S.clip_y1 > band_y1 - 1)
@@ -4567,15 +4912,28 @@ void GPU_REPLAY_RUN(const InterpJob *j, int32_t y0, int32_t y1)
             VK(vkr_gp0(&e[k], NULL, 0, 0, NULL, NULL, NULL));
     }
 #endif
+#ifdef __3DS__
+words:
+#endif
     replaying = 1;
-    for (k = 0; k < (uint32_t)j->n; k += (uint32_t)len) {
-        len = gp0_cmd_len(j->w[k] >> 24);
+    const uint32_t *jw = j->wp, *ja = j->ap;
+    const PgxpWord *jpw = j->pwp;
+    for (k = from; k < to; k += (uint32_t)len) {
+        const uint32_t pm = pgxp_words(jw[k] >> 24);
+        len = gp0_cmd_len(jw[k] >> 24);
+#ifdef __3DS__
+        (void)pm;
+        for (i = 0; i < len; i++)           /* the PGXP words are read in the record (pgw) */
+            cmd_addr[i] = ja[k + i];
+        rp_pw = &jpw[k];
+#else
         for (i = 0; i < len; i++) {         /* the PGXP words as they were */
-            uint32_t a = cmd_addr[i] = j->a[k + i];
-            if (a != 0xFFFFFFFFu)
-                pgxp_mem[(a & 0x1FFFFCu) >> 2] = j->pw[k + i];
+            uint32_t a = cmd_addr[i] = ja[k + i];
+            if (a != 0xFFFFFFFFu && (pm >> i & 1u))
+                pgxp_mem[(a & 0x1FFFFCu) >> 2] = jpw[k + i];
         }
-        gp0_execute(&j->w[k]);
+#endif
+        gp0_execute(&jw[k]);
     }
     replaying = 0;
     if (j->log)
@@ -4583,6 +4941,10 @@ void GPU_REPLAY_RUN(const InterpJob *j, int32_t y0, int32_t y1)
     if (j->log)
         fprintf(stderr, "interp: drawn %.2f ms\n", (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC);
 }
+#endif
+#ifdef __3DS__
+void gpu_replay_part(const InterpJob *j, int part);     /* gpu_replay.c */
+void gpu_replayb_part(const InterpJob *j, int part);    /* gpu_replayb.c: the GPU worker's copy */
 #endif
 void gpu_replay_run(const InterpJob *j, int32_t y0, int32_t y1);      /* gpu_replay.c */
 void gpu_replay_run2(const InterpJob *j, int32_t y0, int32_t y1);     /* gpu_replay2.c */
@@ -4603,7 +4965,36 @@ int view2_follows_player;           /* machine.c: the second machine draws here 
 #endif
 static FrameRec *frec;              /* [2] */
 static Camera cam_cur;
+#if GPUW_SPLIT
+/* what frame_record takes from the game's side (the camera, the player's anchor), as it
+ * was when the commands were queued: the worker's copy, set from the ring (gpu_rec_apply) */
+typedef struct { Camera cam; SpriteMap pmap; uint32_t pgen; } RecSnap;
+static RecSnap rec_w;
+#define REC_CAM (gpuw_on() ? rec_w.cam : cam_cur)
+#define REC_PMAP (gpuw_on() ? rec_w.pmap : player_map)
+#define REC_PGEN (gpuw_on() ? rec_w.pgen : player_gen)
+uint32_t gpu_rec_snap(uint32_t *dst)
+{
+    RecSnap r = { cam_cur, player_map, player_gen };
+    memcpy(dst, &r, sizeof r);
+    return (uint32_t)((sizeof r + 3) / 4);
+}
+void gpu_rec_apply(const uint32_t *src)
+{
+    memcpy(&rec_w, src, sizeof rec_w);
+}
+#else
+#define REC_CAM cam_cur
+#define REC_PMAP player_map
+#define REC_PGEN player_gen
+#endif
 static InterpJob *job;
+#if defined(__3DS__) && VK_MAIN
+static int vk_player(const PgxpWord *t)
+{
+    return REC_PGEN + 3 >= anchor_gen && t->cx == REC_PMAP.cx && t->cy == REC_PMAP.cy;
+}
+#endif
 static uint16_t *interp_buf;        /* the in-between picture: a scratch copy of the upscaled VRAM */
 static uint16_t *interp_tags;       /* and of its tags (Target.tag) */
 static uint16_t *interp_lo;         /* and of its true colour (Target.lo) */
@@ -4611,10 +5002,32 @@ static double *interp_qpl;          /* and its planes (Target.qpl) */
 static uint32_t job_gen;            /* the next frame the in-between picture is made for */
 static int since_flip, last_y = -1, disp_y[2] = { -1, -1 }, ilog;
 
+#ifdef __3DS__
+/* The 3DS's chip makes the in-between picture of the vertices it has for the next one */
+void c3d_mid_set(int src, const float m[9], const float k[3], float h, float cx, float cy, float ws, float px, float py);
+void c3d_mid_now(void);
+int c3d_show_last(int slot, int y);
+/* When the in-between picture is shown (latemid, 3ds/platform_3ds.c).  0: a VBlank after a picture came to the screen, on the
+ * way to the next one, which has to be drawn by then: where the game takes about a whole VBlank to make a picture (the farm's
+ * upper part) that is a matter of luck, and many were missing.  1: when a picture comes, halfway from the one before, and the
+ * picture itself a VBlank after: both are always there, whatever the time they took, one VBlank later than the game shows them.
+ * There the game also leaves one picture for one VBlank and the next for three: the early one waits its turn (step_next), so that
+ * each has its two. */
+int g_interp_after = 1;
+static struct { uint32_t gen; int player; Camera cam; float px, py; } shown;     /* of the picture shown before */
+static int shown_hold, shown_hold1; /* the VBlanks the picture before stayed in the game's own display, and the one before that */
+static int step_owed;               /* the last one shown was in between: the picture itself comes next (its slot + 1) */
+static int step_next;               /* the picture on the game's display waits for that */
+#endif
+
 static void frame_record(const uint32_t *p, uint32_t op)
 {
     FrameRec *r;
+#ifndef __3DS__
     int len, k;
+#else
+    (void)p;
+#endif
     if (!frec || !(op == 0x02 || (op >= 0x20 && op < 0x80) || (op >= 0xE1 && op <= 0xE6)))
         return;
     if ((op >> 5) == 2 && (op & 0x08))          /* polylines go on in polyline_word: not recorded */
@@ -4623,9 +5036,12 @@ static void frame_record(const uint32_t *p, uint32_t op)
     if (anchor_gen - r->last > 1) {             /* a new frame in this buffer */
         r->gen = anchor_gen;
         r->n = r->full = 0;
+#ifdef __3DS__
+        r->hud = r->ncut = 0;
+#endif
         memcpy(r->state, (uint8_t *)&S + STATE_OFS, sizeof r->state);
-        r->cam = cam_cur;
-        if (anchor_gen - cam_cur.gen > 3)
+        r->cam = REC_CAM;
+        if (anchor_gen - REC_CAM.gen > 3)
             r->cam.gen = 0;
 #ifdef GPU_VIEW2
         /* the second view follows the second farmer: its half step, not the player's; but the
@@ -4645,27 +5061,33 @@ static void frame_record(const uint32_t *p, uint32_t op)
             r->py = (float)farmer2_map.cy + farmer2_map.dy;
         }
 #else
-        r->player = player_gen + 3 >= anchor_gen;
-        r->pcx = player_map.cx;
-        r->pcy = player_map.cy;
-        r->px = (float)player_map.cx + player_map.dx;
-        r->py = (float)player_map.cy + player_map.dy;
+        r->player = REC_PGEN + 3 >= anchor_gen;
+        r->pcx = REC_PMAP.cx;
+        r->pcy = REC_PMAP.cy;
+        r->px = (float)REC_PMAP.cx + REC_PMAP.dx;
+        r->py = (float)REC_PMAP.cy + REC_PMAP.dy;
+        r->pz = REC_PMAP.z;
 #endif
     }
     r->last = anchor_gen;
+#ifdef __3DS__
+    r->n++;
+#else
     len = gp0_cmd_len(op);
     if (r->full || r->n + len > FR_WORDS) {
         r->full = 1;
         return;
     }
+    const uint32_t pm = pgxp_words(op);
     for (k = 0; k < len; k++) {
         uint32_t a = cmd_addr[k];
         r->w[r->n + k] = p[k];
         r->a[r->n + k] = a;
-        if (a != 0xFFFFFFFFu)
-            r->pw[r->n + k] = pgxp_mem[(a & 0x1FFFFCu) >> 2];
+        if (a != 0xFFFFFFFFu && (pm >> k & 1u))
+            r->pw[r->n + k] = *pgw(k);
     }
     r->n += len;
+#endif
 }
 
 void gpu_set_camera(const int16_t r[9], int32_t tx, int32_t ty, int32_t tz, uint32_t h, int32_t ofx, int32_t ofy)
@@ -4680,7 +5102,8 @@ void gpu_set_camera(const int16_t r[9], int32_t tx, int32_t ty, int32_t tz, uint
     cam_cur.h = (float)h;
     cam_cur.ofx = (float)ofx / 65536.0f;
     cam_cur.ofy = (float)ofy / 65536.0f;
-    cam_cur.gen = anchor_gen;
+    cam_cur.gen = BGEN;
+    REC_DIRTY();
 }
 
 void gpu_interp_enable(void)
@@ -4689,6 +5112,14 @@ void gpu_interp_enable(void)
         return;
     frec = calloc(2, sizeof *frec);
     job = malloc(sizeof *job);
+    if (!frec || !job) {            /* no memory: none of it is kept, the game needs what is left */
+        free(frec);
+        free(job);
+        frec = NULL;
+        job = NULL;
+        g_interp = 0;
+        return;
+    }
     interp_buf = TH.buf ? malloc(((size_t)1 << (2 * TH.sh - 1)) * sizeof(uint16_t)) : NULL;   /* Vulkan: its own */
     interp_tags = TH.tag ? malloc(((size_t)1 << (2 * TH.sh - 1)) * sizeof *interp_tags) : NULL;
     interp_lo = TH.lo ? malloc(((size_t)1 << (2 * TH.sh - 1)) * sizeof *interp_lo) : NULL;
@@ -4731,6 +5162,9 @@ int gpu_render_interp(uint32_t *out, int *w, int *h)
     if (!frec)
         return 0;
     gpu_get_display(&d);
+#ifdef __3DS__
+    if (d.vram_y != last_y) { shown_hold1 = shown_hold; shown_hold = since_flip; }
+#endif
     since_flip = d.vram_y == last_y ? since_flip + 1 : 1;
     last_y = d.vram_y;
     b = d.vram_y >= 240;
@@ -4771,6 +5205,13 @@ int gpu_render_interp(uint32_t *out, int *w, int *h)
 /* After the first VBlank of a frame is shown: the next frame is drawn already. Sets up its redraw
  * with the camera halfway back to this frame's, for gpu_interp_work (the worker thread) to do
  * while the game goes on. 0: none (a menu, a camera cut, a slowdown...). */
+#ifdef __3DS__
+uint32_t g_interp_no[6];            /* why there was no in-between picture: a menu, no camera or another pace, a cut, the renderer;
+                                     * of the second: no camera, another pace */
+#define INTERP_NO(why) g_interp_no[why]++
+#else
+#define INTERP_NO(why) ((void)0)
+#endif
 int gpu_interp_prepare(void)
 {
     const FrameRec *cur, *prev;
@@ -4780,26 +5221,69 @@ int gpu_interp_prepare(void)
 
     BAND_SYNC();
 
-    if (!g_interp || !frec || (!TH.buf && !VK_ON) || since_flip != 1)
+    if (!g_interp || !frec || (!TH.buf && !VK_ON))
+        return 0;
+#ifdef __3DS__
+    if (!g_interp_after)
+#endif
+    if (since_flip != 1)
         return 0;
     job_gen = 0;
     gpu_get_display(&d);
     b = d.vram_y >= 240;
+#ifdef __3DS__
+    if (g_interp_after) {
+        const int owed = step_owed;
+        step_owed = 0;
+        if (since_flip == 1) {
+            step_next = 0;
+            if (owed == !b + 1 && d.enabled && !d.is_24bit && c3d_show_last(!b, disp_y[!b])) {
+                step_next = 1;
+                return 0;
+            }
+        } else if (step_next) step_next = 0;
+        else return 0;
+    }
+#endif
     cur = &frec[!b];                    /* the next frame */
     prev = &frec[b];                    /* the frame on screen */
+#ifdef __3DS__
+    static FrameRec before;             /* (only the fields of shown) */
+    const int after = g_interp_after;
+    if (after) {                        /* the frame that just came, and the one before it */
+        cur = &frec[b];
+        before.gen = shown.gen; before.player = shown.player; before.cam = shown.cam;
+        before.px = shown.px; before.py = shown.py;
+        prev = &before;
+        shown.gen = cur->gen; shown.player = cur->player; shown.cam = cur->cam;
+        shown.px = cur->px; shown.py = cur->py;
+    }
+    const int src = after ? b : !b;
+    const int in_pace = after ? (shown_hold >= 2 || shown_hold1 >= 2) && cur->gen - prev->gen - 1 < 6 : cur->gen - prev->gen == 2;
+#else
+    const int src = !b, in_pace = cur->gen - prev->gen == 2;
+#endif
     if (ilog)
         fprintf(stderr, "interp: y %d gen %u/%u n %d/%d cam %u/%u t %.0f %.0f %.0f p %.1f %.1f\n", d.vram_y,
                 cur->gen, prev->gen, cur->n, prev->n, cur->cam.gen, prev->cam.gen, cur->cam.t[0], cur->cam.t[1],
                 cur->cam.t[2], cur->px, cur->py);
-    if (!d.enabled || d.is_24bit || disp_y[!b] < 0 || gpu_display_menu() || (buf_menu[!b] && buf_menu[!b] == buf_drawn[!b]))
+    if (!d.enabled || d.is_24bit || disp_y[!b] < 0 || gpu_display_menu() || (buf_menu[src] && buf_menu[src] == buf_drawn[src])) {
+        INTERP_NO(0);
         return 0;
-    if (!cur->n || cur->full || !cur->cam.gen || !prev->cam.gen || cur->gen - prev->gen != 2)
+    }
+    if (!cur->n || cur->full || !cur->cam.gen || !prev->cam.gen || !in_pace) {
+        INTERP_NO(1);
+        if (cur->n && cur->cam.gen && prev->cam.gen) INTERP_NO(5);
+        else INTERP_NO(4);
         return 0;
+    }
     for (k = 0; k < 9; k++)
         diff += fabsf(cur->cam.r[k] - prev->cam.r[k]);
     dt = fabsf(cur->cam.t[0] - prev->cam.t[0]) + fabsf(cur->cam.t[1] - prev->cam.t[1]) + fabsf(cur->cam.t[2] - prev->cam.t[2]);
-    if (diff > 0.1f || dt > 600.0f || cur->cam.h != prev->cam.h || !inv3(cur->cam.r, ri))     /* a camera cut */
+    if (diff > 0.1f || dt > 600.0f || cur->cam.h != prev->cam.h || !inv3(cur->cam.r, ri)) {    /* a camera cut */
+        INTERP_NO(2);
         return 0;
+    }
 
     /* P' = Rm Rc^-1 (P - Tc) + Tm, with Rm, Tm halfway between the two cameras */
     for (k = 0; k < 9; k++)
@@ -4824,12 +5308,41 @@ int gpu_interp_prepare(void)
         job->pdx = 0.5f * (prev->px - cur->px);
         job->pdy = 0.5f * (prev->py - cur->py);
     }
+#if VK_MAIN && defined(__3DS__)
+    float sx = job->pdx, sy = job->pdy;
+    if (job->pcx == INT16_MIN + 2) {    /* it moves as the camera does, like the others */
+        float x = cur->px, y = cur->py, z = cur->pz;
+        sx = sy = 0.0f;
+        if (cur->player && z > 0.0f) {
+            const float X = (x - job->ofx) / job->ws * z / job->h, Y = (y - job->ofy) * z / job->h, *m = job->m;
+            const float Z2 = m[6] * X + m[7] * Y + m[8] * z + job->k[2];
+            if (Z2 >= 16.0f) {
+                sx = job->ofx + (m[0] * X + m[1] * Y + m[2] * z + job->k[0]) / Z2 * job->h * job->ws - x;
+                sy = job->ofy + (m[3] * X + m[4] * Y + m[5] * z + job->k[1]) / Z2 * job->h - y;
+            }
+        }
+    }
+    c3d_mid_set(src, job->m, job->k, job->h, job->ofx, job->ofy, job->ws, sx, sy);
+    if (after) { c3d_mid_now(); step_owed = src + 1; }
+    else job_gen = cur->gen;
+    return 0;
+#endif
     job->n = cur->n;
-    memcpy(job->w, cur->w, (size_t)cur->n * sizeof *job->w);
-    memcpy(job->a, cur->a, (size_t)cur->n * sizeof *job->a);
-    memcpy(job->pw, cur->pw, (size_t)cur->n * sizeof *job->pw);
+#ifndef __3DS__
+    {
+        memcpy(job->w, cur->w, (size_t)cur->n * sizeof *job->w);
+        memcpy(job->a, cur->a, (size_t)cur->n * sizeof *job->a);
+        memcpy(job->pw, cur->pw, (size_t)cur->n * sizeof *job->pw);
+        job->wp = job->w;
+        job->ap = job->a;
+        job->pwp = job->pw;
+        job->lent = NULL;
+    }
+#endif
     memcpy(job->state, cur->state, sizeof job->state);
+#ifndef __3DS__
     memcpy(job->vram, S.vram, sizeof job->vram);
+#endif
     up3_copy(&job->up3, &up3);
     job->pgxp = g_pgxp;
     job->persp = g_pgxp_persp;
@@ -4876,6 +5389,9 @@ void gpu_interp_work(int part)
 void gpu_interp_late(void)
 {
     job_gen = 0;
+#ifdef __3DS__
+    step_owed = step_next = 0;
+#endif
 }
 
 /* counts everything that can change the picture shown (gpu_changes) */
@@ -4892,7 +5408,7 @@ uint32_t gpu_changes(void)
 int g_view2_uploads_only;
 #endif
 
-void gpu_write_gp0(uint32_t w)
+static inline __attribute__((always_inline)) void gp0_in(uint32_t w)
 {
 #ifdef GPU_ROUTED
     if (g_gpu_route) {
@@ -4926,6 +5442,14 @@ void gpu_write_gp0(uint32_t w)
     if (S.cmd_count == 0)
         S.cmd_need = gp0_cmd_len(w >> 24);
     cmd_addr[S.cmd_count] = g_gp0_addr;
+#if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+    if (g_gp0_pw) {                         /* the worker's words (the corners') */
+        if (S.cmd_count == 0)
+            cmd_pwm = gpu_pgxp_wmask[w >> 24];
+        if (cmd_pwm >> S.cmd_count & 1u)
+            memcpy(&cmd_pw[S.cmd_count], g_gp0_pw, sizeof(PgxpWord));
+    }
+#endif
     S.cmd[S.cmd_count++] = w;
     if (S.cmd_count < S.cmd_need)
         return;
@@ -4943,6 +5467,46 @@ void gpu_write_gp0(uint32_t w)
 #endif
     gp0_execute(S.cmd);
 }
+
+void gpu_write_gp0(uint32_t w)
+{
+    gp0_in(w);
+}
+
+#if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+/* a packet of the GPU worker's ring (3ds/gpu_queue.c), n words with their RAM addresses and
+ * their PGXP words (pw_sz bytes apart): word by word as gpu_write_gp0 takes them, each with its
+ * address and PGXP word set as the worker set them, without a call a word */
+void gpu_write_gp0_run(const uint32_t *w, const uint32_t *a, const uint8_t *pw, size_t pw_sz, uint32_t n)
+{
+    for (uint32_t k = 0; k < n; k++) {
+        /* a polygon all in this run: its words in one step, as gp0_in leaves them */
+        const uint32_t op = w[k] >> 24;
+        if (op >> 5 == 1 && S.cmd_count == 0 && S.gp0_state != GP0_STATE_VRAM_WRITE && S.gp0_state != GP0_STATE_POLYLINE) {
+            const uint32_t len = (uint32_t)gp0_cmd_len(op);
+            if (k + len <= n) {
+                S.cmd_need = (int)len;
+                cmd_pwm = gpu_pgxp_wmask[op];
+                for (uint32_t i = 0; i < len; i++) {
+                    S.cmd[i] = w[k + i];
+                    cmd_addr[i] = a[k + i];
+                    if (cmd_pwm >> i & 1u)
+                        memcpy(&cmd_pw[i], pw + (size_t)(k + i) * pw_sz, sizeof(PgxpWord));
+                }
+                k += len - 1;
+                g_gp0_addr = a[k];
+                g_gp0_pw = pw + (size_t)k * pw_sz;
+                changes += len;
+                gp0_execute(S.cmd);
+                continue;
+            }
+        }
+        g_gp0_addr = a[k];
+        g_gp0_pw = pw + (size_t)k * pw_sz;
+        gp0_in(w[k]);
+    }
+}
+#endif
 
 void gpu_dma_write(const uint32_t *src, int words)
 {
@@ -5345,7 +5909,34 @@ void gpu_render_display(uint32_t *out, int *w, int *h)
     }
 }
 
+static void vram_note(void);
 const uint16_t *gpu_vram(void)
+{
+#ifdef __3DS__
+#if !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+    gpuw_sync();   /* the worker may still be writing VRAM: read it once it has drained (the
+                    * worker itself never calls this; its copies are guarded out above) */
+#endif
+#endif
+    vram_note();
+    return S.vram;
+}
+
+#if defined(__3DS__) && !defined(GPU_REPLAY) && !defined(GPU_BAND) && !defined(GPU_VIEW2)
+/* VRAM's rectangle (x, y, w, h) to be read on the game's core (outfit.c's palette row,
+ * each frame): with the GPU worker, the read waits only for the queued commands that may write
+ * there (gpuw_vram_rect), and gpu_vram_note runs on the worker in turn */
+const uint16_t *gpu_vram_rect(int x, int y, int w, int h)
+{
+    if (!gpuw_on() || gpuw_in_worker())
+        return gpu_vram();
+    return gpuw_vram_rect(x, y, w, h, S.vram);
+}
+void gpu_vram_note(void) { vram_note(); }   /* (on the worker, in turn: T_VNOTE) */
+#endif
+
+/* what a VRAM read does to the GPU's state (the display area synced, for Vulkan's CPU-off mode) */
+static void vram_note(void)
 {
 #if VK_MAIN
     static uint32_t synced = ~0u;
@@ -5357,7 +5948,6 @@ const uint16_t *gpu_vram(void)
         synced = changes;
     }
 #endif
-    return S.vram;
 }
 
 /* ======================================================================= */
@@ -5437,6 +6027,26 @@ int gpu_upscale(void)
     return TH.buf ? TH.n : 1;
 }
 
+#if GPUW_SPLIT
+/* On the 3DS the states made up to 8.16 have 16 more halfwords after the command's words (its renderer's
+ * own, only for a command half received): they stay in the file, empty, so that those states load here and
+ * the ones made here load there. */
+#define STATE_GAP_AT (offsetof(GpuState, cmd) + sizeof ((GpuState *)0)->cmd)
+#define STATE_GAP 32
+_Static_assert(offsetof(GpuState, cmd_count) == STATE_GAP_AT, "the gap goes between cmd and cmd_count");
+size_t gpu_state_size(void)
+{
+    return sizeof(S) + STATE_GAP;
+}
+
+void gpu_save_state(void *dst)
+{
+    uint8_t *d = dst;
+    memcpy(d, &S, STATE_GAP_AT);
+    memset(d + STATE_GAP_AT, 0, STATE_GAP);
+    memcpy(d + STATE_GAP_AT + STATE_GAP, (const uint8_t *)&S + STATE_GAP_AT, sizeof(S) - STATE_GAP_AT);
+}
+#else
 size_t gpu_state_size(void)
 {
     return sizeof(S);
@@ -5447,6 +6057,7 @@ void gpu_save_state(void *dst)
     BAND_SYNC();
     memcpy(dst, &S, sizeof(S));
 }
+#endif
 
 void gpu_load_state(const void *src)
 {
@@ -5454,7 +6065,12 @@ void gpu_load_state(const void *src)
     changes++;
     if (!dither_lut_ready)
         build_dither_lut();
+#if GPUW_SPLIT
+    memcpy(&S, src, STATE_GAP_AT);
+    memcpy((uint8_t *)&S + STATE_GAP_AT, (const uint8_t *)src + STATE_GAP_AT + STATE_GAP, sizeof(S) - STATE_GAP_AT);
+#else
     memcpy(&S, src, sizeof(S));
+#endif
     vg_all = ++vg_gen;
     up3_reset(1);
     HD_CLEAR();

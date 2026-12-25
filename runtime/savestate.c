@@ -30,6 +30,8 @@ void marks_state_loaded(void);  /* marks.c */
 void platform_state_sync(void);     /* 3ds/platform_3ds.c */
 void platform_state_done(void);
 void sd_state_made(void);           /* 3ds/sd_thread.c */
+FILE *sd_open_next(const char *path, const char *tmp, const char *old);
+bool sd_swap(const char *path, const char *tmp, const char *old);
 int sd_state_piece(FILE *f, const void *p, size_t n);
 void gpu_thread_state(bool loaded);
 void tastes_state_made(void);       /* 3ds/tastes.c: a list of its own after the parts; a state without it loads too */
@@ -202,11 +204,7 @@ static int put_in_place(const char *tmp, const char *path) {
     char old[1210];                     /* the old state is there until the new one is */
     bring_back(path);                   /* (or it would be thrown away here) */
     snprintf(old, sizeof old, "%s.old", path);
-    remove(old);
-    int had = rename(path, old) == 0;
-    if (rename(tmp, path)) { if (had) rename(old, path); return 0; }
-    if (had) remove(old);
-    return 1;
+    return sd_swap(path, tmp, old);     /* (the old one stays: the next state is written in its room) */
 #else
     remove(path);
     return rename(tmp, path) == 0;
@@ -219,7 +217,14 @@ static int write_state(int s) {
     mkdir_one(path);
     path_of(s, path, sizeof path);
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
+#ifdef __3DS__
+    char old[1210];
+    snprintf(old, sizeof old, "%s.old", path);
+    bring_back(path);
+    FILE *f = sd_open_next(path, tmp, old);
+#else
     FILE *f = fopen(tmp, "wb");
+#endif
     if (!f) return 0;
 #ifdef __3DS__
     static char whole[PIECE];           /* each piece one write, from a multiple of it on */
@@ -247,7 +252,9 @@ static int write_state(int s) {
 #endif
     ok = fclose(f) == 0 && ok;
     if (ok) ok = put_in_place(tmp, path);
+#ifndef __3DS__
     if (!ok) remove(tmp);
+#endif
     if (s >= 0) info_read[s] = 0;
     return ok;
 }

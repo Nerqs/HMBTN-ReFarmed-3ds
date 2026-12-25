@@ -80,7 +80,7 @@ bool store_step(int frame, bool in_farm, u16 *pad) {
     bool is = in_farm && up();
     if (!is) spent = false;
     if (mode == OFF) {
-        if (!is || spent || !opt_renderer) return false;
+        if (!is || spent) return false;
         mode = OPENING;                 /* the picture shown is still the one before the menu's */
         since = frame;
         n_taps = read_on = 0;

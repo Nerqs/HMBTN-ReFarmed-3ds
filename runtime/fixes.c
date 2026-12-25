@@ -969,6 +969,26 @@ uint32_t bulk_feed_most(CPU *c, uint32_t most) {
 #define SMALL_START 0x801F1240u
 #define SMALL_ROOM 24000u
 
+/* The races in the wide picture (g_race_wide: 3DS, racewide): columns -40..359 of what the game draws in 320.
+ * Its backgrounds start up to a tile's width left of column 0, not always as far as -40. */
+#ifdef __3DS__
+int g_race_wide = 1;
+#else
+int g_race_wide;
+#endif
+#define RACE_SIDE 40
+int g_race_ground;                  /* the track was drawn: so many frames more it counts as shown (the game draws every other one) */
+uint32_t race_tile_left(uint32_t x, int w) {
+    g_race_ground = 6;
+    return g_race_wide && (int32_t)x > -RACE_SIDE ? x - (uint32_t)w : x;
+}
+
+/* the start's / finish's line, 64 wide, its middle this far from the screen's: seen up to 160 + 32, and the side */
+uint32_t race_line_seen(uint32_t from_middle, uint32_t seen) {
+    const int32_t d = (int32_t)from_middle;
+    return g_race_wide ? d > -(192 + RACE_SIDE) && d < 192 + RACE_SIDE : seen;
+}
+
 void small_draw_room(void) {
     MEM_W32(FRAME_SET_A + 300, SMALL_START);
     MEM_W32(FRAME_SET_A + 296, SMALL_ROOM);
@@ -1725,4 +1745,23 @@ void mine_dig_spot(CPU *c) {
 }
 uint32_t mine_ladder_roll(uint32_t below) {          /* the way-down roll's answer (8011353C, v0) */
     return mine_moved ? 0 : below;
+}
+
+/* Closer horse races (fairrace). The line-up of the three races (8002206C, as Rose Square loads on
+ * Spring 18) gives each horse a speed and a sprint of 0 to 254, drawn from ranges that depend on its
+ * lane (80055944): lane 6 gets 150 to 254, lane 2 never over 98. Nothing else changes from one race
+ * to the next with the same six, so the best of them wins almost nine times in ten.
+ * 800BA704 (GF_MG1) copies the horses to the race's own records (800BD848, 80 bytes a lane: +52 the
+ * speed, +54 the sprint). With the mod each copy goes half the way to the middle and gets its form of
+ * the day, up to FORM more or less. The line-up is left alone, and so are the odds, made from it.
+ * The hook is before the player's horse is put in lane 3, so that one always runs as it was trained. */
+#define RACE_HORSES 0x800BD848u
+enum { FORM = 45 };
+void race_form(CPU *c) {
+    if (!g_cfg.fairrace) return;
+    for (uint32_t h = RACE_HORSES; h < RACE_HORSES + 6 * 80; h += 80)
+        for (uint32_t at = h + 52; at <= h + 54; at += 2) {
+            int form = (int)between_call(c, 0x80012A34u, 2 * FORM + 1, 0) - FORM;       /* rand: 0 .. 2 * FORM */
+            MEM_W16(at, (uint16_t)(((int16_t)MEM_R16(at) + 127) / 2 + form));           /* 18 .. 235 */
+        }
 }

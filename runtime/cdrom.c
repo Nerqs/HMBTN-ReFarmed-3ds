@@ -375,6 +375,9 @@ static void start_seek(int then) {
     cd.reading = false;
     cd.read_after_seek = then;
     cd.stat = (uint8_t)((cd.stat & ~0xE0) | 0x42);   /* seeking + motor on */
+#ifdef __3DS__
+    if (!use_pak) disc_ahead_seek(target, cd.mode & 0x40);
+#endif
     sched_set(EV_CDROM_READ, g_cpu.cycles + t);
 }
 
@@ -405,6 +408,23 @@ void cdrom_read_event(void) {
         sched_set(EV_CDROM_READ, g_cpu.cycles + 1000);
         return;
     }
+#ifdef __3DS__
+    /* still on its way from the SD card (music, or the few sectors the game reads as it goes): the drive takes
+     * 1 ms more, as after a longer seek, instead of the game standing still; 0.1 s at most */
+    static int late;
+    static uint32_t in_a_row;           /* a place being loaded reads on and on: there it only waits for the first
+                                         * (not while the world is on the screen: what is read then must not stop it) */
+    static uint64_t last_read;
+    if (g_cpu.cycles - last_read > PSX_CPU_HZ / 2) in_a_row = 0;
+    if (((cd.mode & 0x40) || in_a_row < 8 || platform_3d_scene_now()) && !cd_hurried && !use_pak && late < 100 && !disc_ahead_ready(cd.cur_lba)) {
+        late++;
+        sched_set(EV_CDROM_READ, g_cpu.cycles + 33869);
+        return;
+    }
+    late = 0;
+    in_a_row++;
+    last_read = g_cpu.cycles;
+#endif
     uint8_t raw[SECTOR_RAW];
     cdrom_read_sector_raw(cd.cur_lba, raw);
     memcpy(cd.last_hdr, raw + 12, 8);
