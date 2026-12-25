@@ -272,7 +272,7 @@ static void watch_stop(void) {
     if (!watcher) return;
     watching = false;
     LightEvent_Signal(&watch_end);
-    if (R_FAILED(threadJoin(watcher, 1000000000))) { port_left_running = true; return; }
+    if (!thread_ended(watcher, 1000000000)) { port_left_running = true; return; }
     threadFree(watcher);
     watcher = NULL;
 }

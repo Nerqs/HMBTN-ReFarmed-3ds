@@ -107,6 +107,8 @@ void audio_loaded(void);
 void audio_event(const char *what);
 void audio_pause(void);                            /* the silence that just was is no gap */
 uint32_t hash_words(const void *p, size_t bytes);
+/* threadJoin() gives a time-out as 09401BFE, which R_FAILED() takes for success: only 0 is a thread that ended */
+#define thread_ended(t, ns) (threadJoin((t), (ns)) == 0)
 #define DEFAULTS 10                 /* raised when an option becomes the default */
 extern bool port_defaults_new;      /* hmbtn.ini is older: what port_loaded() switched on is to be written */
 

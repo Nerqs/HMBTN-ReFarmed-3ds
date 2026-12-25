@@ -401,13 +401,56 @@ static time_t ini_changed(void) {
     return stat(ini_path, &st) == 0 ? st.st_mtime : 0;
 }
 
+#ifdef __3DS__
+/* On the SD card the options changed are put together in memory (config_save) and written at once
+ * (config_write), to a file of their own that then takes hmbtn.ini's place: closed or without power in
+ * the middle, nothing is lost. */
+static char new_text[1 << 16];
+static bool new_held;
+static void ini_new_path(char *to, size_t n) { snprintf(to, n, "%s.new", ini_path); }
+
+/* before hmbtn.ini is read: the last write was cut off between its two last steps */
+static void config_recover(void) {
+    char tmp[1210];
+    struct stat st;
+    ini_new_path(tmp, sizeof tmp);
+    if (stat(ini_path, &st) && !stat(tmp, &st) && st.st_size > 0) rename(tmp, ini_path);
+}
+
+int config_write(void) {
+    if (!new_held) return 1;
+    char tmp[1210];
+    struct stat st;
+    ini_new_path(tmp, sizeof tmp);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return 0;
+    size_t len = strlen(new_text);
+    bool ok = fwrite(new_text, 1, len, f) == len;
+    if (fclose(f)) ok = false;
+    if (!ok) return 0;
+    if (!stat(ini_path, &st) && remove(ini_path)) return 0;
+    if (rename(tmp, ini_path)) return 0;
+    new_held = false;
+    ini_time = ini_changed();
+    return 1;
+}
+#endif
+
 /* Sets one option in hmbtn.ini, keeping everything else as it is (as the launcher's set_ini): its
  * line, else a new one at the top of its [section] (made at the end if missing). 0: not written */
 int config_save(const char *section, const char *key, const char *value) {
+#ifdef __3DS__
+    static char text[1 << 16];
+#else
     static char text[1 << 18];
+#endif
     size_t len = 0, kl = strlen(key);
-    FILE *f = fopen(ini_path, "r");
-    if (f) {
+    FILE *f;
+#ifdef __3DS__
+    if (new_held) { len = strlen(new_text); memcpy(text, new_text, len); }
+    else
+#endif
+    if ((f = fopen(ini_path, "r"))) {
         len = fread(text, 1, sizeof text - 1, f);
         fclose(f);
         if (len == sizeof text - 1) return 0;   /* not all of it */
@@ -425,6 +468,14 @@ int config_save(const char *section, const char *key, const char *value) {
         if (!strncmp(b, key, kl) && (b[kl] == ' ' || b[kl] == '\t' || b[kl] == '=')) { at = l; break; }
         if (!sec && !strncmp(b, head, strlen(head))) sec = end;
     }
+#ifdef __3DS__
+    int n;
+    if (at) n = snprintf(new_text, sizeof new_text, "%.*s%s%s", (int)(at - text), text, line, end);
+    else if (sec) n = snprintf(new_text, sizeof new_text, "%.*s%s%s", (int)(sec - text), text, line, sec);
+    else n = snprintf(new_text, sizeof new_text, "%s%s%s\n%s", text, len && text[len - 1] != '\n' ? "\n" : "", head, line);
+    new_held = n >= 0 && n < (int)sizeof new_text;
+    return new_held;
+#endif
     if (!(f = fopen(ini_path, "w"))) return 0;
     if (at) {                       /* the key's line, replaced */
         fwrite(text, 1, (size_t)(at - text), f);
@@ -637,6 +688,10 @@ int main(int argc, char **argv) {
 #endif
     char ini[1200];
     snprintf(ini, sizeof ini, "%shmbtn.ini", exe_dir);
+#ifdef __3DS__
+    snprintf(ini_path, sizeof ini_path, "%s", ini);
+    config_recover();
+#endif
     load_ini(ini);
 #ifdef __3DS__
     { extern void port_loaded(void); port_loaded(); }       /* 3ds/platform_3ds.c */

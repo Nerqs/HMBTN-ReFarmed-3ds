@@ -2413,7 +2413,8 @@ static void paint(void) {
 }
 
 /* ------------------------------------------------------------------ the painter's thread */
-int config_save(const char *section, const char *key, const char *value);       /* runtime/main.c */
+int config_save(const char *section, const char *key, const char *value);       /* runtime/main.c: in memory, */
+int config_write(void);                             /* and all of them to hmbtn.ini */
 
 static void save_options(void) {
     char v[16];
@@ -2435,8 +2436,10 @@ static void save_options(void) {
     }
     if (ok && port_defaults_new) {
         snprintf(v, sizeof v, "%d", DEFAULTS);
-        if (config_save("port", "defaults", v)) port_defaults_new = false;
+        if (!config_save("port", "defaults", v)) ok = false;
     }
+    if (!config_write()) ok = false;                /* (all of them at once) */
+    else if (ok) port_defaults_new = false;
     if (!ok) say(T(sd_write_failed));
 }
 
@@ -2511,7 +2514,7 @@ void ui_start(void) {
 void ui_stop(void) {
     if (!painter) return;
     quit = true;
-    if (R_FAILED(threadJoin(painter, 2000000000))) { painter = NULL; port_left_running = true; return; }
+    if (!thread_ended(painter, 2000000000)) { painter = NULL; port_left_running = true; return; }
     threadFree(painter);
     painter = NULL;
 }
