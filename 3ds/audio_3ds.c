@@ -73,7 +73,7 @@ static void submit(void) {
     cur = (cur + 1) % BLOCKS;
 }
 
-static bool rested;
+static bool rested, heard;                          /* heard: some sound has been played */
 void audio_pause(void) { rested = true; }
 
 /* A wait that runs at full speed (loading, the memory card, a scene skipped) makes more sound than there
@@ -128,9 +128,11 @@ void audio_push(const int16_t *stereo, int frames, bool hurried) {
             memcpy(keep, wave[cur].data_pcm16, sizeof keep);
             for (int i = 0; i < START; i++) { memset(wave[cur].data_pcm16, 0, BLOCK * 4); submit(); }
             memcpy(wave[cur].data_pcm16, keep, sizeof keep);
-            if (!rested) audio_gaps++;
+            if (!rested && heard) audio_gaps++;
             rested = false;
         }
+        if (!heard)                                 /* (the silence while the game starts can have no gap) */
+            for (int i = 0; i < BLOCK * 2 && !heard; i++) heard = wave[cur].data_pcm16[i] != 0;
         submit();
         if (hurried && !level) { rested = true; rate = 1.0f; ndspChnSetRate(0, 44100.0f); return; }      /* silent: the reserve is built anew after it */
         int queued = 0;
